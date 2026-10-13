@@ -135,6 +135,7 @@ class TestRHOAIConfig:
             "model_registry",
             "inference",
             "automl",
+            "maas",
             "cluster-composites",
             "meta-composites",
         ]

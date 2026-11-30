@@ -54,7 +54,15 @@ coverage.xml
 *.key
 
 # Claude/Claude Code
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/navigator/
+!.claude/skills/navigator-deploy/
+.claude/skills/navigator/*
+.claude/skills/navigator-deploy/*
+!.claude/skills/navigator/SKILL.md
+!.claude/skills/navigator-deploy/SKILL.md
 
 # OS
 .DS_Store
@@ -67,3 +75,9 @@ docs/_build/
 *.log
 *.tmp
 *.bak
+
+# Local evaluation data and credentials
+evals/results/
+.deepeval/
+.mlflow/
+.aws/

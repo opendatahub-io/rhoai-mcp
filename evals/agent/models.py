@@ -71,6 +71,8 @@ class AgentModelSpec:
     api: AgentApi = "responses"
     temperature: float | None = None
     extra_settings: dict[str, Any] = field(default_factory=dict)
+    resolved_api_key: str | None = field(default=None, repr=False)
+    anthropic_bearer_auth: bool = False
 
     @property
     def api_key(self) -> str:
@@ -79,7 +81,7 @@ class AgentModelSpec:
         Raises:
             ModelSpecError: If the environment variable is unset or empty.
         """
-        key = os.environ.get(self.api_key_env)
+        key = self.resolved_api_key or os.environ.get(self.api_key_env)
         if not key:
             raise ModelSpecError(f"spec {self.id!r} needs environment variable {self.api_key_env}")
         return key
@@ -126,9 +128,19 @@ class AgentModelSpec:
             from pydantic_ai.models.anthropic import AnthropicModel
             from pydantic_ai.providers.anthropic import AnthropicProvider
 
+            if self.anthropic_bearer_auth:
+                from anthropic import AsyncAnthropic
+
+                provider = AnthropicProvider(
+                    anthropic_client=AsyncAnthropic(
+                        api_key=None, auth_token=self.api_key, base_url=self.base_url
+                    )
+                )
+            else:
+                provider = AnthropicProvider(api_key=self.api_key, base_url=self.base_url)
             return AnthropicModel(
                 self.model_name,
-                provider=AnthropicProvider(api_key=self.api_key, base_url=self.base_url),
+                provider=provider,
                 settings=self.settings(),
             )
 

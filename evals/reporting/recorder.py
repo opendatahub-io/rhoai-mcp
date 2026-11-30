@@ -64,11 +64,13 @@ class EvalRecorder:
     session. Each call to write() appends one JSONL line.
     """
 
-    def __init__(self, config: EvalConfig, path: Path | None = None) -> None:
+    def __init__(
+        self, config: EvalConfig, path: Path | None = None, *, git: GitRecord | None = None
+    ) -> None:
         self.run_id = uuid.uuid4().hex[:12]
         self.config = config
         self.path = path or DEFAULT_RESULTS_PATH
-        self._git = _get_git_info()
+        self._git = git or _get_git_info()
 
     def write(self, record: EvalRecord) -> None:
         """Append a single eval record as one JSONL line."""

@@ -50,6 +50,8 @@ Give each benchmark execution a fresh writable results root. Pass it to both `ru
 
 ## Acceptance and live-cluster follow-up
 
+Start the OpenShift AI 3.5 smoke test with the checks-only `navigator` benchmark in `evalhub-evaluations`, using the existing model Secret by reference. Use that run to verify model routing, replay artifacts and MLflow before adding judged mode. The separate live MCP milestone also starts with Navigator in an isolated namespace. See the [adapter runbook](evals/evalhub/README.md).
+
 1. Run `make test-evals` plus adapter tests with fixture outcomes and fake callbacks. Cover both modes, a wrong skill, a missing judge score, a setup error and a failed MLflow save. Verify the checks-only and judged metrics against the same attempt records used by the Make targets.
 2. Submit both benchmarks through local EvalHub, then through cluster EvalHub with mock MCP state. Expect two benchmark results covering four attempts. Exercise the approved and withheld-consent paths. Verify each advertised wire API through the sidecar and the independent judge connection. Check for two linked cluster MLflow runs and checks-only replay of a downloaded attempt with `make eval-rescore ARGS="--results-root <download-dir> --attempt <id>"`.
 3. Enable live infrastructure as a separate milestone. Start with the existing `ClusterMode.LIVE` stdio path in an isolated namespace. Establish live fixtures, scoped read/write RBAC and cleanup for approved deployments before running the consent goldens. A separately deployed MCP service will need an authenticated remote transport in the skill runner. [Cluster modes](evals/config.py) · [Transport and mock isolation](evals/agent/runner.py)

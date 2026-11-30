@@ -1,0 +1,244 @@
+"""Run the skill evaluation harness as an EvalHub benchmark."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from evalhub.adapter import (
+    EvaluationResult,
+    FrameworkAdapter,
+    JobCallbacks,
+    JobPhase,
+    JobResults,
+    JobSpec,
+    JobStatus,
+    JobStatusUpdate,
+    MessageInfo,
+    OCIArtifactSpec,
+)
+from evalhub.adapter.auth import read_model_auth_key, resolve_model_credentials
+from evalhub.adapter.mlflow import MlflowFileArtifact
+from evalhub.models.api import PrimaryScore
+from pydantic import BaseModel, ConfigDict, StrictBool
+
+from evals.agent.models import AgentModelSpec
+from evals.agent.runner import OUTCOME_HARNESS_ERROR
+from evals.agent.tracing import setup_tracing
+from evals.config import ClusterMode, LLMProvider
+from evals.deepeval_defaults import configure_deepeval
+from evals.providers.factory import create_judge_llm
+from evals.reporting.models import GitRecord
+from evals.reporting.recorder import EvalRecorder
+from evals.skills.attempt import AttemptOutcome, run_attempt
+from evals.skills.config import SkillEvalConfig
+from evals.skills.goldens import Golden, goldens_for, skill_files_exist
+
+logger = logging.getLogger(__name__)
+
+CHECKS_PASS_RATE = "checks_pass_rate"
+JUDGED_PASS_RATE = "judged_pass_rate"
+
+
+class Parameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    agent_api: Literal["responses", "chat", "messages"] = "responses"
+    judge: StrictBool = False
+    judge_model: str = ""
+
+
+def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, SkillEvalConfig, Any]:
+    if params.judge and not params.judge_model.strip():
+        raise ValueError("judge_model is required when judge is true")
+    url = urlsplit(spec.model.url)
+    if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+        raise ValueError("model.url must be an HTTP(S) base URL without user credentials")
+    if url.query or url.fragment or not spec.model.name.strip():
+        raise ValueError("Supply a model name and a base URL without a query or fragment")
+
+    target_key = resolve_model_credentials().api_key
+    agent = AgentModelSpec(
+        id=spec.model.name,
+        model_name=spec.model.name,
+        base_url=spec.model.url,
+        api_key_env="",
+        api=params.agent_api,
+        resolved_api_key=target_key or "local",
+        anthropic_bearer_auth=bool(target_key and target_key.endswith(":ref")),
+    )
+    config = SkillEvalConfig(
+        _env_file=None, cluster_mode=ClusterMode.MOCK, eval_provider=LLMProvider.OPENAI
+    )
+    if not params.judge:
+        return agent, config, None
+
+    judge_key = read_model_auth_key("judge_api-key")
+    judge_url = read_model_auth_key("judge_url")
+    if judge_url and not judge_key:
+        raise ValueError("judge_url in the model auth Secret requires judge_api-key")
+    config.eval_model = params.judge_model.strip()
+    config.eval_model_base_url = judge_url or spec.model.url
+    config.eval_api_key = judge_key or target_key or "local"
+    return agent, config, create_judge_llm(config)
+
+
+async def _attempts(
+    goldens: tuple[Golden, ...],
+    model: AgentModelSpec,
+    config: SkillEvalConfig,
+    judge: Any,
+    root: Path,
+    recorder: EvalRecorder,
+    attempts: list[AttemptOutcome],
+) -> None:
+    tracing = setup_tracing()
+    try:
+        for golden in goldens:
+            outcome = await run_attempt(
+                golden,
+                model,
+                config=config,
+                recorder=recorder,
+                judge=judge,
+                results_root=root,
+                tracing=tracing,
+            )
+            attempts.append(outcome)
+            if outcome.outcome == OUTCOME_HARNESS_ERROR:
+                raise RuntimeError(f"Skill harness failed during {outcome.error_stage}")
+    finally:
+        tracing.shutdown()
+
+
+def _phase(callbacks: JobCallbacks, phase: JobPhase) -> None:
+    callbacks.report_status(JobStatusUpdate(status=JobStatus.RUNNING, phase=phase))
+
+
+def _failed(callbacks: JobCallbacks, code: str, error: Exception) -> None:
+    callbacks.report_status(
+        JobStatusUpdate(
+            status=JobStatus.FAILED,
+            error_message=MessageInfo(message=str(error), message_code=code),
+        )
+    )
+
+
+def _persist(callbacks: JobCallbacks, results: JobResults, spec: JobSpec, root: Path) -> None:
+    artifacts = [
+        MlflowFileArtifact(
+            path=file.relative_to(root).as_posix(),
+            local_path=file,
+            content_type="application/jsonl" if file.suffix == ".jsonl" else "application/json",
+        )
+        for file in sorted(root.rglob("*"))
+        if file.is_file()
+    ]
+    # The SDK reports a failed status itself if save raises.
+    results.mlflow_run_id = callbacks.mlflow.save(results, spec, artifacts=artifacts)
+    if spec.experiment_name and not results.mlflow_run_id:
+        error = RuntimeError("MLflow did not return a run ID for the requested experiment")
+        _failed(callbacks, "mlflow_save_failed", error)
+        raise error
+    if spec.exports and spec.exports.oci:
+        _phase(callbacks, JobPhase.PERSISTING_ARTIFACTS)
+        try:
+            results.oci_artifact = callbacks.create_oci_artifact(
+                OCIArtifactSpec(files_path=root, coordinates=spec.exports.oci.coordinates)
+            )
+        except Exception as exc:
+            _failed(callbacks, "skill_eval_oci_export_failed", exc)
+            raise
+
+
+class SkillAdapter(FrameworkAdapter):
+    def run_benchmark_job(self, spec: JobSpec, callbacks: JobCallbacks) -> JobResults:
+        started = time.monotonic()
+        _phase(callbacks, JobPhase.INITIALIZING)
+        try:
+            os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
+            configure_deepeval()
+            goldens = goldens_for(spec.benchmark_id)
+            if not goldens:
+                raise ValueError("Unknown benchmark ID. Use navigator or navigator-deploy")
+            if spec.num_examples is not None and spec.num_examples > 0:
+                goldens = goldens[: spec.num_examples]
+            if missing := skill_files_exist():
+                raise RuntimeError(f"Missing skill files: {', '.join(sorted(set(missing)))}")
+
+            params = Parameters.model_validate(spec.parameters)
+            primary = spec.primary_score or PrimaryScore(
+                metric=JUDGED_PASS_RATE if params.judge else CHECKS_PASS_RATE
+            )
+            if primary.metric != CHECKS_PASS_RATE and (
+                not params.judge or primary.metric != JUDGED_PASS_RATE
+            ):
+                raise ValueError("The requested primary metric is unavailable in this mode")
+            model, config, judge = _connections(spec, params)
+            job_path = self.settings.resolved_job_spec_path
+            local_dir = (
+                self.local_jobs_base_path if job_path.parts[-2:] == ("meta", "job.json") else None
+            )
+            root = Path(tempfile.mkdtemp(prefix="rhoai-skills-", dir=local_dir))
+            revision = os.environ.get("RHOAI_EVAL_SOURCE_REVISION")
+            recorder = EvalRecorder(
+                config,
+                path=root / "skill_history.jsonl",
+                git=GitRecord(commit=revision, branch="unknown") if revision else None,
+            )
+            logger.info(
+                "Results directory for job %s benchmark %d, run %s: %s",
+                spec.id,
+                spec.benchmark_index,
+                recorder.run_id,
+                root,
+            )
+        except Exception as exc:
+            _failed(callbacks, "skill_eval_setup_failed", exc)
+            raise
+
+        _phase(callbacks, JobPhase.RUNNING_EVALUATION)
+        attempts: list[AttemptOutcome] = []
+        harness_error: Exception | None = None
+        try:
+            asyncio.run(_attempts(goldens, model, config, judge, root, recorder, attempts))
+        except Exception as exc:
+            harness_error = exc
+            logger.exception("Skill harness failed; retaining attempt files in %s", root)
+
+        _phase(callbacks, JobPhase.POST_PROCESSING)
+        count = len(attempts)
+        scores = {}
+        if harness_error is None:
+            scores[CHECKS_PASS_RATE] = (
+                sum(a.eligible and a.routing_ok and a.report.passed for a in attempts) / count
+            )
+            if params.judge:
+                scores[JUDGED_PASS_RATE] = sum(a.passed for a in attempts) / count
+        results = JobResults(
+            id=spec.id,
+            benchmark_id=spec.benchmark_id,
+            benchmark_index=spec.benchmark_index,
+            model_name=spec.model.name,
+            results=[
+                EvaluationResult(metric_name=name, metric_value=score)
+                for name, score in scores.items()
+            ],
+            num_examples_evaluated=count,
+            duration_seconds=time.monotonic() - started,
+            primary_score=primary if scores else None,
+            overall_score=scores.get(primary.metric),
+            additional_info={"skill_run_id": recorder.run_id},
+        )
+        if harness_error is None or any(root.iterdir()):
+            _persist(callbacks, results, spec, root)
+        if harness_error is not None:
+            _failed(callbacks, "skill_eval_harness_failed", harness_error)
+            raise harness_error
+        return results

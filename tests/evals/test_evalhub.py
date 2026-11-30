@@ -49,7 +49,7 @@ def test_records_drive_evalhub_scores(invocation, monkeypatch, judged):
         impl, "resolve_model_credentials", lambda: ModelCredentials(api_key="target-test-key")
     )
     if judged:
-        spec.parameters = {"judge": True, "judge_model": "judge"}
+        spec.parameters = {"judge": True, "judge_model": "judge", "turn_timeout_s": 450}
         judge_auth = {
             "judge_api-key": "judge-test-key",
             "judge_url": "http://localhost:8080/judge-prefix/v1",
@@ -62,12 +62,13 @@ def test_records_drive_evalhub_scores(invocation, monkeypatch, judged):
     seen = []
 
     async def conversation(
-        model, script, *, run_id, attempt_id, mock_cluster, golden_id, **_kwargs
+        model, script, *, run_id, attempt_id, mock_cluster, golden_id, turn_timeout_s, **_kwargs
     ):
         seen.append(golden_id)
         assert model.base_url == spec.model.url
         assert model.api_key == "target-test-key"
         assert mock_cluster
+        assert turn_timeout_s == (450 if judged else 600)
         return ConversationResult(
             attempt_id=attempt_id,
             run_id=run_id,

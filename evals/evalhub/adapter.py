@@ -26,7 +26,7 @@ from evalhub.adapter import (
 from evalhub.adapter.auth import read_model_auth_key, resolve_model_credentials
 from evalhub.adapter.mlflow import MlflowFileArtifact
 from evalhub.models.api import PrimaryScore
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from evals.agent.models import AgentModelSpec
 from evals.agent.runner import OUTCOME_HARNESS_ERROR
@@ -52,6 +52,7 @@ class Parameters(BaseModel):
     agent_api: Literal["responses", "chat", "messages"] = "responses"
     judge: StrictBool = False
     judge_model: str = ""
+    turn_timeout_s: int = Field(default=600, gt=0, strict=True)
 
 
 def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, SkillEvalConfig, Any]:
@@ -97,6 +98,8 @@ async def _attempts(
     root: Path,
     recorder: EvalRecorder,
     attempts: list[AttemptOutcome],
+    *,
+    turn_timeout_s: int,
 ) -> None:
     tracing = setup_tracing()
     try:
@@ -109,6 +112,7 @@ async def _attempts(
                 judge=judge,
                 results_root=root,
                 tracing=tracing,
+                turn_timeout_s=turn_timeout_s,
             )
             attempts.append(outcome)
             if outcome.outcome == OUTCOME_HARNESS_ERROR:
@@ -207,7 +211,18 @@ class SkillAdapter(FrameworkAdapter):
         attempts: list[AttemptOutcome] = []
         harness_error: Exception | None = None
         try:
-            asyncio.run(_attempts(goldens, model, config, judge, root, recorder, attempts))
+            asyncio.run(
+                _attempts(
+                    goldens,
+                    model,
+                    config,
+                    judge,
+                    root,
+                    recorder,
+                    attempts,
+                    turn_timeout_s=params.turn_timeout_s,
+                )
+            )
         except Exception as exc:
             harness_error = exc
             logger.exception("Skill harness failed; retaining attempt files in %s", root)

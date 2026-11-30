@@ -1,0 +1,14 @@
+name: rhoai-navigator-enmaas
+model:
+  name: rits/zai-org/glm-5-3
+  url: https://api.enmaas.devshift.net/v1
+  auth:
+    secret_ref: enmaas-key
+benchmarks:
+  - id: navigator
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: false
+experiment:
+  name: rhoai-skills

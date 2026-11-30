@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: evalhub
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: evalhub-evaluations
+  labels:
+    evalhub.trustyai.opendatahub.io/tenant: "true"
+    opendatahub.io/dashboard: "true"

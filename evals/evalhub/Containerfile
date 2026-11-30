@@ -9,7 +9,8 @@ COPY evals/ ./evals/
 COPY .claude/skills/navigator/SKILL.md ./.claude/skills/navigator/SKILL.md
 COPY .claude/skills/navigator-deploy/SKILL.md ./.claude/skills/navigator-deploy/SKILL.md
 
-ARG SOURCE_REVISION
+# needed for Quay temp builds, later will simply use `ARG SOURCE_REVISION`
+ARG SOURCE_REVISION=unknown
 RUN test -n "${SOURCE_REVISION}"
 LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 ENV RHOAI_EVAL_SOURCE_REVISION="${SOURCE_REVISION}" \

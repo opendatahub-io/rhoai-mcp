@@ -4,7 +4,7 @@ description: Evaluates skill discovery and workflow execution against a fresh mo
 tags: [rhoai, skills, mcp]
 runtime:
   k8s:
-    image: quay.io/your-org/rhoai-skills:0.1.0
+    image: ghcr.io/opendatahub-io/rhoai-mcp-evals-skills-evalhub:latest
     entrypoint: [python, -m, evals.evalhub]
     cpu_request: 500m
     memory_request: 1Gi

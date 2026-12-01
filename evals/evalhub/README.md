@@ -71,30 +71,32 @@ password authentication over an internal service with TLS disabled. A
 NetworkPolicy limits database ingress to the EvalHub pods. TrustyAI creates
 the EvalHub route, tenant permissions, and MLflow service CA bundle.
 
-### 3. Build and register the adapter
+### 3. Publish and register the adapter
 
-Build from the revision you plan to evaluate and publish the image to a
-registry the EvalHub job pods can pull from. Match the platform to your
-cluster nodes.
+The skill eval workflow uses Docker Buildx to build `linux/amd64` and
+`linux/arm64`, with QEMU for ARM64. It pulls the pinned Open Data Hub Python
+base from Quay and publishes the image to
+`ghcr.io/<owner>/rhoai-mcp-evals-skills-evalhub`. A push to `main` that changes
+build inputs publishes the same image under `:main`, `:latest`, and
+`:sha-<full-commit-sha>`. The image also records the full source commit.
+[Skill eval workflow](../../.github/workflows/skill-eval-container.yml).
 
-```sh
-image=quay.io/your-org/rhoai-skills:0.1.0
-podman build --platform linux/amd64 -f evals/evalhub/Containerfile \
-  --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" -t "$image" .
-podman push --digestfile /tmp/rhoai-skills-image.digest "$image"
-```
+To build feature branches in a fork, enable Actions there and set
+`on.push.branches` to `['**']` in the fork's workflow. A build from a branch
+such as `feature/evalhub` publishes `:feature-evalhub` and
+`:sha-<full-commit-sha>` in the fork owner's GHCR namespace. The workflow
+reserves `:latest` for the default branch. A feature branch literally named
+`latest` gets only the commit SHA tag.
 
-For a hosted Quay build, point a GitHub push trigger at
-`/evals/evalhub/Containerfile` with build context `/`. On this trigger,
-`^heads/<branch>$` matches pushes to the named branch. If the hosted build
-doesn't set `SOURCE_REVISION`, set `RHOAI_EVAL_SOURCE_REVISION` under
-`runtime.k8s.env` in the provider copy to the commit SHA Quay built.
-[Quay build triggers](https://docs.redhat.com/en/documentation/red_hat_quay/3.13/html/builders_and_image_automation/build-trigger-overview).
+GHCR packages start private. Make the package public if your cluster will pull
+anonymously, or configure a GHCR image pull secret for the EvalHub job pods.
+[GitHub Container Registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
-Install the EvalHub CLI and copy the provider and job definitions to a
-working directory. Set `runtime.k8s.image` in the copy of
-[`provider.yaml`](provider.yaml) to the published `repository@sha256:…`
-reference.
+Install the EvalHub CLI and copy the provider and job definitions to a working
+directory. Set `runtime.k8s.image` in the copy of `provider.yaml` to the
+`ghcr.io/…@sha256:…` reference from the workflow run summary. If the
+provider already sets `RHOAI_EVAL_SOURCE_REVISION` from a previous build,
+remove that override so the run records the revision baked into the image.
 
 ```sh
 uv tool install 'eval-hub-sdk[cli]==1.0.7'
@@ -111,6 +113,14 @@ export EVALHUB_BASE_URL="https://$(oc -n evalhub get route evalhub -o jsonpath='
 export EVALHUB_TOKEN="$(oc whoami -t)"
 evalhub --profile rhoai-demo config set tenant evalhub-evaluations
 evalhub --profile rhoai-demo providers create --file "$demo_dir/provider.yaml" --format json
+```
+
+To update an existing provider, preserve any tenant-specific settings in the
+edited spec and run the command below with its current `resource.id`. Your job
+manifests can keep using that ID.
+
+```sh
+evalhub --profile rhoai-demo providers update '<provider-id>' --file "$demo_dir/provider.yaml"
 ```
 
 ### 4. Run Navigator against EnMaaS

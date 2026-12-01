@@ -1,4 +1,4 @@
-FROM quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261111.1@sha256:3e2b0ae27f82c5760b1c9d7695fdc7ab339d9934047525d817915adc03261c26
+FROM quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261111.1@sha256:cdcd220a045aedaf7dc45937bb1848affba9450174758717ca042343593e2093
 
 WORKDIR /opt/app-root/src
 COPY pyproject.toml uv.lock README.md ./
@@ -9,8 +9,7 @@ COPY evals/ ./evals/
 COPY .claude/skills/navigator/SKILL.md ./.claude/skills/navigator/SKILL.md
 COPY .claude/skills/navigator-deploy/SKILL.md ./.claude/skills/navigator-deploy/SKILL.md
 
-# needed for Quay temp builds, later will simply use `ARG SOURCE_REVISION`
-ARG SOURCE_REVISION=unknown
+ARG SOURCE_REVISION
 RUN test -n "${SOURCE_REVISION}"
 LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 ENV RHOAI_EVAL_SOURCE_REVISION="${SOURCE_REVISION}" \

@@ -7,8 +7,9 @@ import logging
 import os
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from evalhub.adapter import (
@@ -24,13 +25,14 @@ from evalhub.adapter import (
     OCIArtifactSpec,
 )
 from evalhub.adapter.auth import read_model_auth_key, resolve_model_credentials
+from evalhub.adapter.config import EvalHubMode
 from evalhub.adapter.mlflow import MlflowFileArtifact
 from evalhub.models.api import PrimaryScore
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from evals.agent.models import AgentModelSpec
 from evals.agent.runner import OUTCOME_HARNESS_ERROR
-from evals.agent.tracing import setup_tracing
+from evals.agent.tracing import otlp_endpoint, setup_tracing
 from evals.config import ClusterMode, LLMProvider
 from evals.deepeval_defaults import configure_deepeval
 from evals.providers.factory import create_judge_llm
@@ -39,6 +41,9 @@ from evals.reporting.recorder import EvalRecorder
 from evals.skills.attempt import AttemptOutcome, run_attempt
 from evals.skills.config import SkillEvalConfig
 from evals.skills.goldens import Golden, goldens_for, skill_files_exist
+
+if TYPE_CHECKING:
+    from evals.evalhub.mlflow_traces import MlflowTraceExporter
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +105,9 @@ async def _attempts(
     attempts: list[AttemptOutcome],
     *,
     turn_timeout_s: int,
+    trace_exporter: MlflowTraceExporter | None,
 ) -> None:
-    tracing = setup_tracing()
+    tracing = setup_tracing(exporter=trace_exporter)
     try:
         for golden in goldens:
             outcome = await run_attempt(
@@ -134,7 +140,13 @@ def _failed(callbacks: JobCallbacks, code: str, error: Exception) -> None:
     )
 
 
-def _persist(callbacks: JobCallbacks, results: JobResults, spec: JobSpec, root: Path) -> None:
+def _persist(
+    callbacks: JobCallbacks,
+    results: JobResults,
+    spec: JobSpec,
+    root: Path,
+    trace_exporter: MlflowTraceExporter | None,
+) -> None:
     artifacts = [
         MlflowFileArtifact(
             path=file.relative_to(root).as_posix(),
@@ -150,6 +162,15 @@ def _persist(callbacks: JobCallbacks, results: JobResults, spec: JobSpec, root: 
         error = RuntimeError("MLflow did not return a run ID for the requested experiment")
         _failed(callbacks, "mlflow_save_failed", error)
         raise error
+    if (
+        trace_exporter is not None
+        and results.mlflow_run_id
+        and (failures := trace_exporter.publish(results.mlflow_run_id))
+    ):
+        results.additional_info = {
+            **(results.additional_info or {}),
+            "mlflow_trace_export_errors": failures,
+        }
     if spec.exports and spec.exports.oci:
         _phase(callbacks, JobPhase.PERSISTING_ARTIFACTS)
         try:
@@ -163,6 +184,41 @@ def _persist(callbacks: JobCallbacks, results: JobResults, spec: JobSpec, root: 
 
 class SkillAdapter(FrameworkAdapter):
     def run_benchmark_job(self, spec: JobSpec, callbacks: JobCallbacks) -> JobResults:
+        # Keep the optional trace spool open until the job exits.
+        with ExitStack() as resources:
+            trace_exporter = None
+            if (
+                self.settings.mode == EvalHubMode.K8S
+                and spec.experiment_name
+                and not otlp_endpoint()
+            ):
+                try:
+                    uri = os.environ.get("MLFLOW_TRACKING_URI", "").strip()
+                    url = urlsplit(uri)
+                    if (
+                        url.scheme in {"http", "https"}
+                        and url.hostname in {"localhost", "127.0.0.1", "::1"}
+                        and url.port != 0
+                        and url.username is None
+                        and url.path in {"", "/"}
+                        and not (url.query or url.fragment)
+                    ):
+                        from evals.evalhub.mlflow_traces import MlflowTraceExporter
+
+                        spool = resources.enter_context(tempfile.TemporaryFile(buffering=0))
+                        trace_exporter = MlflowTraceExporter(
+                            spool, uri, os.environ.get("MLFLOW_WORKSPACE", "")
+                        )
+                except (ImportError, OSError, ValueError) as exc:
+                    logger.warning("Could not configure MLflow trace export: %s", exc)
+            return self._run_job(spec, callbacks, trace_exporter)
+
+    def _run_job(
+        self,
+        spec: JobSpec,
+        callbacks: JobCallbacks,
+        trace_exporter: MlflowTraceExporter | None,
+    ) -> JobResults:
         started = time.monotonic()
         _phase(callbacks, JobPhase.INITIALIZING)
         try:
@@ -221,6 +277,7 @@ class SkillAdapter(FrameworkAdapter):
                     recorder,
                     attempts,
                     turn_timeout_s=params.turn_timeout_s,
+                    trace_exporter=trace_exporter,
                 )
             )
         except Exception as exc:
@@ -252,7 +309,7 @@ class SkillAdapter(FrameworkAdapter):
             additional_info={"skill_run_id": recorder.run_id},
         )
         if harness_error is None or any(root.iterdir()):
-            _persist(callbacks, results, spec, root)
+            _persist(callbacks, results, spec, root, trace_exporter)
         if harness_error is not None:
             _failed(callbacks, "skill_eval_harness_failed", harness_error)
             raise harness_error

@@ -1,4 +1,4 @@
-"""Optional OTLP tracing for live skill evaluations."""
+"""Optional OpenTelemetry tracing for live skill evaluations."""
 
 from __future__ import annotations
 
@@ -9,22 +9,38 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.trace.export import SpanExporter
 
 logger = logging.getLogger(__name__)
 _attempt_id: ContextVar[str] = ContextVar("eval_attempt_id", default="")
 
 
-def setup_tracing() -> TracingSession:
+def otlp_endpoint() -> str:
+    return os.environ.get("RHOAI_EVAL_OTLP_ENDPOINT", "").strip()
+
+
+def setup_tracing(*, exporter: SpanExporter | None = None) -> TracingSession:
     """Use a private provider; failure to configure tracing must not stop evals."""
-    endpoint = os.environ.get("RHOAI_EVAL_OTLP_ENDPOINT", "").strip()
-    if not endpoint:
+    endpoint = otlp_endpoint()
+    if not endpoint and exporter is None:
         return TracingSession()
     try:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+
+        processor: SpanProcessor
+        if endpoint:
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+            processor = BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, timeout=5))
+        else:
+            # The injected exporter writes to disk. Synchronous delivery avoids queue drops.
+            assert exporter is not None
+            processor = SimpleSpanProcessor(exporter)
 
         class SessionProcessor(SpanProcessor):
             def on_start(self, span: Any, parent_context: Any = None) -> None:  # noqa: ARG002
@@ -33,9 +49,7 @@ def setup_tracing() -> TracingSession:
 
         provider = TracerProvider(resource=Resource.create({"service.name": "rhoai-skill-evals"}))
         provider.add_span_processor(SessionProcessor())
-        provider.add_span_processor(
-            BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, timeout=5))
-        )
+        provider.add_span_processor(processor)
         return TracingSession(provider)
     except Exception as exc:  # noqa: BLE001 - tracing is optional
         logger.warning("Could not configure tracing (install the trace group): %s", exc)
@@ -61,13 +75,13 @@ class TracingSession:
         ]
 
     def shutdown(self) -> None:
-        if self.provider is not None:
-            try:
-                if not self.provider.force_flush(timeout_millis=6000):
-                    logger.warning("Tracing flush timed out")
-                self.provider.shutdown()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Tracing shutdown failed: %s", exc)
+        if self.provider is None:
+            return
+        try:
+            # OpenTelemetry's batch processor exports queued spans during shutdown.
+            self.provider.shutdown()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Tracing shutdown failed: %s", exc)
 
     @contextmanager
     def span(self, *, attempt_id: str, name: str, attributes: dict[str, Any]) -> Iterator[Any]:

@@ -1,0 +1,69 @@
+{
+  "spans": [
+    {
+      "trace_id": "ABEiM0RVZneImaq7zN3u/w==",
+      "span_id": "AAAAAAAAASM=",
+      "parent_span_id": null,
+      "name": "eval.turn[0] example",
+      "start_time_unix_nano": 1796114392133135722,
+      "end_time_unix_nano": 1796114392143135722,
+      "events": [],
+      "status": {
+        "code": "STATUS_CODE_UNSET",
+        "message": ""
+      },
+      "attributes": {
+        "session.id": "\"attempt-1\"",
+        "rhoai.turn_index": "0",
+        "rhoai.skill": "\"navigator\"",
+        "mlflow.spanInputs": "{\"user\": \"café\"}",
+        "mlflow.spanOutputs": "{\"assistant\": \"done\"}",
+        "mlflow.spanType": "\"CHAIN\"",
+        "mlflow.traceRequestId": "\"tr-00112233445566778899aabbccddeeff\"",
+        "mlflow.experimentId": "\"2\""
+      },
+      "links": []
+    },
+    {
+      "trace_id": "ABEiM0RVZneImaq7zN3u/w==",
+      "span_id": "AAAAAAAAAjQ=",
+      "parent_span_id": "AAAAAAAAASM=",
+      "name": "execute_tool read_state",
+      "start_time_unix_nano": 1796114392134135722,
+      "end_time_unix_nano": 1796114392141135722,
+      "events": [
+        {
+          "name": "exception",
+          "time_unix_nano": 1796114392137135722,
+          "attributes": {
+            "exception.message": "tool failed"
+          }
+        }
+      ],
+      "status": {
+        "code": "STATUS_CODE_ERROR",
+        "message": "tool failed"
+      },
+      "attributes": {
+        "gen_ai.operation.name": "\"execute_tool\"",
+        "gen_ai.tool.call.arguments": "\"{\\\"name\\\": \\\"example\\\"}\"",
+        "gen_ai.tool.call.result": "\"tool failed\"",
+        "test.sequence": "[\"one\", \"two\"]",
+        "mlflow.spanType": "\"TOOL\"",
+        "mlflow.spanInputs": "{\"name\": \"example\"}",
+        "mlflow.spanOutputs": "\"tool failed\"",
+        "mlflow.traceRequestId": "\"tr-00112233445566778899aabbccddeeff\"",
+        "mlflow.experimentId": "\"2\""
+      },
+      "links": [
+        {
+          "trace_id": "tr-0000000000000000000000000000002a",
+          "span_id": "000000000000007b",
+          "attributes": {
+            "related": true
+          }
+        }
+      ]
+    }
+  ]
+}

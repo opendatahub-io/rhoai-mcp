@@ -131,14 +131,57 @@ OpenAI-compatible `judge_model` under `parameters`. Set the benchmark's
 `primary_score.metric` to `judged_pass_rate` to report that score as primary.
 
 ```sh
-evalhub --profile rhoai-demo eval run --config "$demo_dir/navigator-enmaas.yaml" \
-  --wait --timeout 3600 --format json
+export EVALHUB_PROFILE=rhoai-demo
+make -C evals/evalhub run CONFIG="$demo_dir/navigator-enmaas.yaml"
 ```
 
-The output includes the job ID at `resource.id` and the MLflow run ID at
-`results.benchmarks[].mlflow_run_id`. In the `evalhub-evaluations` MLflow
-workspace, open the `rhoai-skills` experiment to find the run and download its
-replay files.
+Copy the printed job ID into `JOB_IDS` to follow the run.
+
+```sh
+make -C evals/evalhub monitor JOB_IDS='<job-id>'
+```
+
+The monitor prints the job state, benchmark phases, and MLflow run IDs when
+available. Use the same job ID to download its artifacts.
+
+```sh
+make -C evals/evalhub download JOB_IDS='<job-id>'
+```
+
+### Run and monitor a sweep
+
+The [Navigator sweep manifests](config/navigator-sweep) run both goldens for
+OpenAI, GLM, and DeepSeek with the same DeepSeek judge. Use the registered
+provider's `resource.id` to prepare the three job manifests in `demo_dir`.
+
+```sh
+provider_id='<registered-provider-id>'
+for model in openai glm deepseek; do
+  sed "s/REPLACE_WITH_PROVIDER_ID/$provider_id/g" \
+    "evals/evalhub/config/navigator-sweep/$model.yaml" > "$demo_dir/$model.yaml"
+done
+```
+
+The Makefile uses `evalhub` and `jq` from `PATH` and the CLI's current
+connection settings. Set `EVALHUB=../../.venv/bin/evalhub` if you installed
+the CLI in the checkout's virtual environment. Supply absolute manifest paths
+or paths relative to `evals/evalhub`.
+
+```sh
+export EVALHUB_PROFILE=rhoai-demo
+make -C evals/evalhub run \
+  CONFIGS="$demo_dir/openai.yaml $demo_dir/glm.yaml $demo_dir/deepseek.yaml"
+make -C evals/evalhub monitor \
+  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>' POLL_INTERVAL=30
+make -C evals/evalhub download \
+  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>'
+```
+
+Use one manifest per job. `CONFIGS` is a space-separated list. Use `CONFIG`
+for a single path that contains spaces. The monitor checks all submitted IDs
+until they reach terminal states and exits with an error if any job fails,
+is partially failed, or is cancelled. Use `evalhub eval status <job-id>
+--format json` for the full result, including benchmark scores.
 
 ## Run both skill benchmarks
 
@@ -146,7 +189,7 @@ Copy [the checks-only job](examples/skills.yaml) or
 [the judged job](examples/skills-judged.yaml). Set both `provider_id` values
 to the registered provider ID and fill in `model.name`, `model.url`, and
 `model.auth.secret_ref`. For the judged job, set `judge_model` for both
-benchmarks. Submit the edited file with `evalhub eval run --config <file> --wait`
+benchmarks. Submit the edited file with `make -C evals/evalhub run CONFIG=<file>`
 using your EvalHub profile. Clear the shell token with `unset EVALHUB_TOKEN`
 after the last CLI command.
 
@@ -211,10 +254,20 @@ adapter uses the sidecar's tracking URI and reports the MLflow run ID after
 uploading the evidence. See
 [EvalHub MLflow configuration](https://eval-hub.github.io/guides/mlflow/).
 
-The job ID and benchmark index identify each MLflow run. Download
-`skill_history.jsonl` and the `<run-id>/<attempt-id>/` directories with their
-`artifact.json` and `messages.json` files. Use an attempt ID from the JSONL to
-replay the deterministic checks.
+The `download` target reads each benchmark's MLflow run ID from EvalHub and
+downloads its artifact tree to `evals/results/evalhub-artifacts/<job-id>/<mlflow-run-id>/`.
+Override the root with `ARTIFACTS_DIR=/absolute/path`. The downloader uses
+Python 3 and `curl`. In the OpenShift demo it uses the current `oc` login,
+the job tenant's service CA, and a temporary port-forward to `service/mlflow`
+in `redhat-ods-applications`. Set `MLFLOW_NAMESPACE` if that service runs in
+another namespace. For a directly reachable artifact-serving MLflow server,
+set `MLFLOW_TRACKING_URI` and, if required, `MLFLOW_TRACKING_TOKEN`,
+`MLFLOW_WORKSPACE`, or `MLFLOW_TRACKING_SERVER_CERT_PATH`.
+
+Each benchmark's download includes `skill_history.jsonl` and the
+`<skill-run-id>/<attempt-id>/` directories with `artifact.json` and
+`messages.json`. Use an attempt ID from the JSONL to replay deterministic
+checks.
 
 ```sh
 make eval-rescore ARGS="--results-root <download-dir> --attempt <id>"

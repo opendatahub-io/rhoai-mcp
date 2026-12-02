@@ -79,7 +79,7 @@ base from Quay and publishes the image to
 `ghcr.io/<owner>/rhoai-mcp-evals-skills-evalhub`. A push to `main` that changes
 build inputs publishes the same image under `:main`, `:latest`, and
 `:sha-<full-commit-sha>`. The image also records the full source commit.
-[Skill eval workflow](../../.github/workflows/skill-eval-container.yml).
+[Skill eval workflow](../../.github/workflows/container-build-evals-skills-evalhub.yml).
 
 To build feature branches in a fork, enable Actions there and set
 `on.push.branches` to `['**']` in the fork's workflow. A build from a branch

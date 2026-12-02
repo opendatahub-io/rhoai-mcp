@@ -272,7 +272,9 @@ the job tenant's service CA, and a temporary port-forward to `service/mlflow`
 in `redhat-ods-applications`. Set `MLFLOW_NAMESPACE` if that service runs in
 another namespace. For a directly reachable artifact-serving MLflow server,
 set `MLFLOW_TRACKING_URI` and, if required, `MLFLOW_TRACKING_TOKEN`,
-`MLFLOW_WORKSPACE`, or `MLFLOW_TRACKING_SERVER_CERT_PATH`.
+`MLFLOW_WORKSPACE`, or `MLFLOW_TRACKING_SERVER_CERT_PATH`. The workspace defaults
+to each job's tenant. Set `MLFLOW_WORKSPACE` only when downloading jobs from a
+single tenant.
 
 Each benchmark's download includes `skill_history.jsonl` and the
 `<skill-run-id>/<attempt-id>/` directories with `artifact.json` and

@@ -29,7 +29,7 @@ class MLflow:
             self.headers += f"Authorization: Bearer {token}\n"
         if workspace:
             self.headers += f"X-MLFLOW-WORKSPACE: {workspace}\n"
-        self.curl = ["curl", "-qfsS", "--max-time", "60", *tls]
+        self.curl = ["curl", "-qfsS", "--connect-timeout", "15", "--speed-time", "60", *tls]
 
     def _get(self, path, output=subprocess.PIPE):
         result = subprocess.run(
@@ -85,7 +85,7 @@ class MLflow:
 @contextmanager
 def connect(tenant):
     url = os.environ.get("MLFLOW_TRACKING_URI")
-    workspace = os.environ.get("MLFLOW_WORKSPACE")
+    workspace = os.environ.get("MLFLOW_WORKSPACE") or tenant
     if url:
         token = os.environ.get("MLFLOW_TRACKING_TOKEN")
         cert = os.environ.get("MLFLOW_TRACKING_SERVER_CERT_PATH")
@@ -93,7 +93,6 @@ def connect(tenant):
         return
 
     namespace = os.environ.get("MLFLOW_NAMESPACE") or "redhat-ods-applications"
-    workspace = workspace or tenant
     if not workspace:
         raise ValueError("Set MLFLOW_TRACKING_URI for a local MLflow server")
     token = subprocess.check_output(["oc", "whoami", "-t"], text=True).strip()
@@ -159,6 +158,10 @@ def main():
     parser.add_argument("job_ids", metavar="JOB_ID", nargs="+")
     args = parser.parse_args()
 
+    id_pattern = re.compile(r"[\w-]+")
+    if not all(id_pattern.fullmatch(job_id) for job_id in args.job_ids):
+        parser.error("Invalid EvalHub job ID")
+
     jobs_by_tenant = {}
     for job_id in args.job_ids:
         response = subprocess.check_output(
@@ -176,15 +179,18 @@ def main():
             raise ValueError(
                 f"EvalHub job {job_id} has no MLflow run IDs. Check its status and experiment settings."
             )
+        if not all(isinstance(run_id, str) and id_pattern.fullmatch(run_id) for run_id in run_ids):
+            raise ValueError(f"Invalid MLflow run ID for EvalHub job {job_id}")
         tenant = job["resource"].get("tenant")
         jobs_by_tenant.setdefault(tenant, []).append((job_id, run_ids))
+
+    if len(jobs_by_tenant) > 1 and os.environ.get("MLFLOW_WORKSPACE"):
+        raise ValueError("MLFLOW_WORKSPACE can only be set for jobs from a single tenant")
 
     for tenant, jobs in jobs_by_tenant.items():
         with connect(tenant) as mlflow:
             for job_id, run_ids in jobs:
                 for run_id in run_ids:
-                    if not re.fullmatch(r"[\w-]+", job_id) or not re.fullmatch(r"[\w-]+", run_id):
-                        raise ValueError("Invalid EvalHub or MLflow run ID")
                     mlflow.download(run_id, args.output.resolve() / job_id / run_id)
 
 

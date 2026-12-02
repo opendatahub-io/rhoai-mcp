@@ -92,6 +92,7 @@ spec:
               port: postgresql
             periodSeconds: 5
           securityContext:
+            readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             capabilities:

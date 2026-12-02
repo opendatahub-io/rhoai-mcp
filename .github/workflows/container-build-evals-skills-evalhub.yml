@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/workflows/skill-eval-container.yml
+      - .github/workflows/container-build-evals-skills-evalhub.yml
       - .dockerignore
       - .claude/skills/navigator/SKILL.md
       - .claude/skills/navigator-deploy/SKILL.md

@@ -112,3 +112,15 @@ def test_classifier_schema_rejects_duplicate_class_labels() -> None:
                 "class_labels": ["yes", "yes"],
             }
         )
+
+
+def test_classifier_schema_rejects_ambiguous_probability_output_names() -> None:
+    with pytest.raises(ValueError, match="ambiguous KServe probability output names"):
+        AutoMLSchema.model_validate(
+            {
+                "task_type": "classification",
+                "features": [{"name": "x", "json_type": "number"}],
+                "example_record": {"x": 1},
+                "class_labels": ["a b", "a_b"],
+            }
+        )

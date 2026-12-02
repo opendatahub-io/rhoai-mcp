@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
-from rhoai_mcp.domains.automl.models import AUTO_ML_EXPOSED_LABEL, AutoMLDeployment
+from rhoai_mcp.domains.automl.models import (
+    AUTO_ML_EXPOSED_LABEL,
+    AutoMLDeployment,
+    probability_output_names,
+)
 from rhoai_mcp.domains.inference.crds import InferenceCRDs
 from rhoai_mcp.utils.errors import RHOAIError, ValidationError
 
@@ -156,7 +159,7 @@ def _classification_probabilities(
             )
         outputs_by_name[name] = output
 
-    expected_names = _probability_output_names(labels)
+    expected_names = probability_output_names(labels)
     expected_names_by_label = dict(zip(labels, expected_names, strict=True))
     if set(outputs_by_name) != set(expected_names):
         raise ValidationError(
@@ -221,26 +224,3 @@ def _probability_values(output: Any) -> list[float]:
             f"Prediction endpoint output '{_output_name(output)}' has non-numeric probabilities"
         )
     return [float(value) for value in values]
-
-
-def _probability_output_names(labels: list[str]) -> list[str]:
-    """Return KServe AutoGluon's unique v2 probability output names.
-
-    This mirrors ``autogluonserver.tabular_model._get_proba_output_names``.
-    """
-    names: list[str] = []
-    used: set[str] = set()
-    for label in labels:
-        normalized = label.strip().replace(" ", "_")
-        normalized = re.sub(r"[^0-9A-Za-z_]", "", normalized) or "class"
-        if normalized[0].isdigit():
-            normalized = f"_{normalized}"
-        base_name = f"proba_{normalized}"
-        name = base_name
-        index = 2
-        while name in used:
-            name = f"{base_name}_{index}"
-            index += 1
-        used.add(name)
-        names.append(name)
-    return names

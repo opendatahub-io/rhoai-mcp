@@ -145,25 +145,6 @@ def test_rejects_duplicate_probability_output_names() -> None:
         )
 
 
-def test_matches_kserve_probability_output_name_collisions() -> None:
-    deployment = AutoMLDeployment.from_inference_service(_resource())
-    assert deployment is not None
-    assert deployment.input_schema is not None
-    deployment.input_schema.class_labels = ["a b", "a_b"]
-
-    result = _normalize_prediction_response(
-        deployment,
-        {
-            "outputs": [
-                {"name": "proba_a_b_2", "data": [0.9]},
-                {"name": "proba_a_b", "data": [0.1]},
-            ]
-        },
-    )
-
-    assert result["predictions"] == [{"class": "a_b", "probabilities": {"a b": 0.1, "a_b": 0.9}}]
-
-
 def test_matches_kserve_label_sanitization() -> None:
     deployment = AutoMLDeployment.from_inference_service(_resource())
     assert deployment is not None

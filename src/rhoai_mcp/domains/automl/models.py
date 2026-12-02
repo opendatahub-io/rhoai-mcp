@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Any
 
@@ -43,6 +44,13 @@ class AutoMLSchema(BaseModel):
             raise ValueError("classification schemas must include class_labels")
         if self.class_labels and len(set(self.class_labels)) != len(self.class_labels):
             raise ValueError("classification schemas must not include duplicate class_labels")
+        if self.class_labels and len(set(_probability_output_bases(self.class_labels))) != len(
+            self.class_labels
+        ):
+            raise ValueError(
+                "classification schemas must not include class_labels that map to ambiguous "
+                "KServe probability output names"
+            )
         return self
 
     def records_to_v2_request(self, records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -122,6 +130,27 @@ class AutoMLDeployment(BaseModel):
 
 
 _KSERVE_DATATYPES = {"boolean": "BOOL", "integer": "INT64", "number": "FP64", "string": "BYTES"}
+
+
+def probability_output_names(labels: list[str]) -> list[str]:
+    """Return AutoGluon KServe v2 probability output names for unambiguous labels.
+
+    ``AutoMLSchema`` rejects labels with colliding base names, so this mapping does
+    not depend on the serving runtime's order when assigning collision suffixes.
+    """
+    return [f"proba_{base_name}" for base_name in _probability_output_bases(labels)]
+
+
+def _probability_output_bases(labels: list[str]) -> list[str]:
+    """Return AutoGluon's normalized probability output name component per label."""
+    bases = []
+    for label in labels:
+        normalized = label.strip().replace(" ", "_")
+        normalized = re.sub(r"[^0-9A-Za-z_]", "", normalized) or "class"
+        if normalized[0].isdigit():
+            normalized = f"_{normalized}"
+        bases.append(normalized)
+    return bases
 
 
 def _field(value: Any, name: str, default: Any = None) -> Any:

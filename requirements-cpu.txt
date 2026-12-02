@@ -35,7 +35,7 @@ cffi==2.1.1
     #   -c constraints-lock.tmp
     #   cryptography
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via
     #   -c constraints-lock.tmp
     #   requests
@@ -50,7 +50,7 @@ cryptography==50.0.2
     #   -c constraints-lock.tmp
     #   pyjwt
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-durationpy==0.11
+durationpy==0.12
     # via
     #   -c constraints-lock.tmp
     #   kubernetes
@@ -75,7 +75,7 @@ httpcore2==2.16.2
     #   -c constraints-lock.tmp
     #   httpx2
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
@@ -144,7 +144,7 @@ opentelemetry-api==1.45.2
     #   -c constraints-lock.tmp
     #   mcp
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-packaging==26.3
+packaging==26.4
     # via hatchling
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
 pathspec==1.1.1
@@ -248,7 +248,7 @@ starlette==1.6.0
     #   mcp
     #   sse-starlette
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-tomlkit==0.15.2
+tomlkit==0.15.3
     # via hatchling
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
 trove-classifiers==2026.9.21.13
@@ -288,7 +288,7 @@ urllib3==2.8.0
     #   kubernetes
     #   requests
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-uvicorn==0.54.0
+uvicorn==0.55.0
     # via
     #   -c constraints-lock.tmp
     #   mcp

@@ -1,8 +1,3 @@
-# v1beta1: the odh-stable MCPLO image applies MCPServer status as v1beta1
-# server-side-apply, which fails against a v1alpha1-created CR (the 2026-11-18
-# fresh-cluster finding). The fork's CRDs serve v1beta1 alongside v1 (storage);
-# when the operator image is promoted to a v1-speaking build, the CRD's
-# conversion moves this CR along.
 apiVersion: mcp.x-k8s.io/v1beta1
 kind: MCPServer
 metadata:

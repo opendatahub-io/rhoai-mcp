@@ -1,0 +1,23 @@
+FROM quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261111.1@sha256:cdcd220a045aedaf7dc45937bb1848affba9450174758717ca042343593e2093
+
+WORKDIR /opt/app-root/src
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ ./src/
+RUN uv sync --locked --no-default-groups --group skill-eval --group evalhub --group trace --no-editable
+
+COPY evals/ ./evals/
+COPY .claude/skills/navigator/SKILL.md ./.claude/skills/navigator/SKILL.md
+COPY .claude/skills/navigator-deploy/SKILL.md ./.claude/skills/navigator-deploy/SKILL.md
+
+ARG SOURCE_REVISION
+RUN test -n "${SOURCE_REVISION}"
+LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
+ENV RHOAI_EVAL_SOURCE_REVISION="${SOURCE_REVISION}" \
+    EVALHUB_MODE=k8s \
+    PYTHONPATH="/opt/app-root/src" \
+    PATH="/opt/app-root/src/.venv/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_NO_SYNC=1
+
+WORKDIR /tmp
+ENTRYPOINT ["python", "-m", "evals.evalhub"]

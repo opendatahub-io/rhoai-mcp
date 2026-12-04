@@ -156,6 +156,8 @@ def build_agent(
     from pydantic_ai_harness import Skills
 
     args = ["run", "rhoai-mcp", "--transport", "stdio"]
+    if os.environ.get("UV_NO_SYNC") == "1":
+        args[1:1] = ["--no-sync", "--no-cache"]
     if mock_cluster:
         args.append("--mock-cluster")
 

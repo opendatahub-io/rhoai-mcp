@@ -1,0 +1,46 @@
+name: rhoai-skills
+title: RHOAI MCP Skills
+description: Evaluates skill discovery and workflow execution against a fresh mock OpenShift AI cluster.
+tags: [rhoai, skills, mcp]
+runtime:
+  k8s:
+    image: ghcr.io/opendatahub-io/rhoai-mcp-evals-skills-evalhub:latest
+    entrypoint: [python, -m, evals.evalhub]
+    cpu_request: 500m
+    memory_request: 1Gi
+  local:
+    command: cd /absolute/path/to/rhoai-mcp && UV_NO_SYNC=1 .venv/bin/python -m evals.evalhub
+benchmarks:
+  - id: navigator
+    name: Navigator
+    description: Model selection with complete and vague requirements.
+    category: skill-evaluation
+    dataset_size: 2
+    metrics: [checks_pass_rate, judged_pass_rate]
+    primary_score:
+      metric: checks_pass_rate
+  - id: navigator-deploy
+    name: Navigator Deploy
+    description: Approved deployment and a withheld-consent conversation requiring zero writes.
+    category: skill-evaluation
+    dataset_size: 2
+    metrics: [checks_pass_rate, judged_pass_rate]
+    primary_score:
+      metric: checks_pass_rate
+parameters:
+  - name: agent_api
+    type: string
+    default: responses
+    description: "Wire API for the target model: responses, chat, or messages."
+  - name: judge
+    type: boolean
+    default: false
+    description: Score the recorded conversation with DeepEval.
+  - name: judge_model
+    type: string
+    default: ""
+    description: OpenAI-compatible judge model ID required when judge is true.
+  - name: turn_timeout_s
+    type: integer
+    default: 600
+    description: Wall-clock budget in seconds for each agent turn, including tool calls.

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from evals.agent.runner import (
+    DEFAULT_TURN_TIMEOUT_S,
     OUTCOME_EVALUATED,
     OUTCOME_ROUTING_FAILURE,
     REPO_ROOT,
@@ -103,6 +104,7 @@ async def run_attempt(
     judge: Any = None,
     results_root: Path | None = None,
     tracing: TracingSession | None = None,
+    turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
 ) -> AttemptOutcome:
     """Execute, persist, score and record one golden/model attempt."""
 
@@ -120,6 +122,7 @@ async def run_attempt(
         tracing=tracing,
         golden_id=golden.id,
         skill=golden.skill,
+        turn_timeout_s=turn_timeout_s,
     )
     agent_seconds = time.monotonic() - agent_started
 

@@ -1,0 +1,19 @@
+name: rhoai-skills-checks
+model:
+  url: https://model.example/v1
+  name: tool-capable-model
+  auth:
+    secret_ref: skill-model-auth
+benchmarks:
+  - id: navigator
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: false
+  - id: navigator-deploy
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: false
+experiment:
+  name: rhoai-skills

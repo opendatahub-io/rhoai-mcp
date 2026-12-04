@@ -1,0 +1,301 @@
+# RHOAI MCP skills in EvalHub
+
+The `rhoai-skills` provider exposes `navigator` and `navigator-deploy`. Each
+benchmark runs its two bundled goldens in registry order, with a new mock MCP
+server per attempt. A positive `num_examples` caps the number of goldens.
+Both skills are offered to the model for discovery. Checks-only and judged jobs
+both call the target model.
+
+`checks_pass_rate` counts attempts that complete the scripted turns, route to
+the expected skill and pass the deterministic checks. `judged_pass_rate` also
+requires passing MCP use, MCP task completion and skill fidelity scores. Both
+rates include model and routing failures in the denominator. The judged example
+sets a threshold of 1.0 for each benchmark.
+
+## OpenShift AI demo
+
+This walkthrough starts with a fresh OpenShift AI 3.6 EA2 installation. It
+deploys EvalHub in `evalhub`, runs the Navigator benchmark in
+`evalhub-evaluations`, and stores the run artifacts in MLflow. Run the commands
+from the repository root.
+
+### 1. Check the cluster prerequisites
+
+Make sure the `DataScienceCluster` is ready with TrustyAI and the MLflow
+operator set to `Managed`. Use a cluster admin account for installation.
+The demo needs a storage class that supports ReadWriteOnce claims and
+outbound access to EnMaaS and the image registries. If the cluster has no
+default storage class, set `spec.storage.storageClassName` in `mlflow.yaml`
+and `spec.storageClassName` on the PVC in `cluster/postgresql.yaml`.
+
+### 2. Start MLflow and EvalHub
+
+If the cluster has no MLflow instance, create it from
+[`config/mlflow.yaml`](config/mlflow.yaml). This cluster-scoped resource
+uses a 10 GiB PVC for its SQLite database and serves files from the same
+volume through the MLflow API. If there is already an MLflow instance, use
+its artifact-serving endpoint and set `MLFLOW_TRACKING_URI` in
+[`config/cluster/evalhub.yaml`](config/cluster/evalhub.yaml) to its in-cluster
+tracking URL.
+
+```sh
+# Run the create command only when there is no MLflow instance.
+oc create -f evals/evalhub/config/mlflow.yaml
+oc wait mlflow/mlflow --for=condition=Available --timeout=300s
+```
+
+Create the namespaces, then generate the PostgreSQL credentials once. Keep
+the existing `evalhub-db` Secret when reapplying the manifests.
+
+```sh
+oc apply -f evals/evalhub/config/cluster/namespaces.yaml
+
+(
+  pg_password=$(openssl rand -hex 32) || exit 1
+  printf '%s\n' \
+    'POSTGRESQL_DATABASE=evalhub' \
+    'POSTGRESQL_USER=evalhub' \
+    "POSTGRESQL_PASSWORD=${pg_password}" \
+    "db-url=postgresql://evalhub:${pg_password}@postgresql.evalhub.svc:5432/evalhub?sslmode=disable" |
+    oc -n evalhub create secret generic evalhub-db --from-env-file=/dev/stdin
+)
+
+oc apply -k evals/evalhub/config/cluster
+oc -n evalhub rollout status deployment/postgresql --timeout=300s
+oc -n evalhub wait evalhub/evalhub --for=condition=Ready --timeout=300s
+```
+
+The [cluster manifests](config/cluster) deploy PostgreSQL with a 5 GiB PVC
+for EvalHub's provider registrations and job records. PostgreSQL uses
+password authentication over an internal service with TLS disabled. A
+NetworkPolicy limits database ingress to the EvalHub pods. TrustyAI creates
+the EvalHub route, tenant permissions, and MLflow service CA bundle.
+
+### 3. Publish and register the adapter
+
+The skill eval workflow uses Docker Buildx to build `linux/amd64` and
+`linux/arm64`, with QEMU for ARM64. It pulls the pinned Open Data Hub Python
+base from Quay and publishes the image to
+`ghcr.io/<owner>/rhoai-mcp-evals-skills-evalhub`. A push to `main` that changes
+build inputs publishes the same image under `:main`, `:latest`, and
+`:sha-<full-commit-sha>`. The image also records the full source commit.
+[Skill eval workflow](../../.github/workflows/container-build-evals-skills-evalhub.yml).
+
+To build feature branches in a fork, enable Actions there and set
+`on.push.branches` to `['**']` in the fork's workflow. A build from a branch
+such as `feature/evalhub` publishes `:feature-evalhub` and
+`:sha-<full-commit-sha>` in the fork owner's GHCR namespace. The workflow
+reserves `:latest` for the default branch. A feature branch literally named
+`latest` gets only the commit SHA tag.
+
+GHCR packages start private. Make the package public if your cluster will pull
+anonymously, or configure a GHCR image pull secret for the EvalHub job pods.
+[GitHub Container Registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+Install the EvalHub CLI and copy the provider and job definitions to a working
+directory. Set `runtime.k8s.image` in the copy of `provider.yaml` to the
+`ghcr.io/…@sha256:…` reference from the workflow run summary. If the
+provider already sets `RHOAI_EVAL_SOURCE_REVISION` from a previous build,
+remove that override so the run records the revision baked into the image.
+
+```sh
+uv tool install 'eval-hub-sdk[cli]==1.0.7'
+
+demo_dir=$(mktemp -d)
+cp evals/evalhub/provider.yaml evals/evalhub/config/navigator-enmaas.yaml "$demo_dir/"
+```
+
+Register the edited provider in the demo tenant. Use the same shell for the
+remaining EvalHub CLI commands.
+
+```sh
+export EVALHUB_BASE_URL="https://$(oc -n evalhub get route evalhub -o jsonpath='{.spec.host}')"
+export EVALHUB_TOKEN="$(oc whoami -t)"
+evalhub --profile rhoai-demo config set tenant evalhub-evaluations
+evalhub --profile rhoai-demo providers create --file "$demo_dir/provider.yaml" --format json
+```
+
+To update an existing provider, preserve any tenant-specific settings in the
+edited spec and run the command below with its current `resource.id`. Your job
+manifests can keep using that ID.
+
+```sh
+evalhub --profile rhoai-demo providers update '<provider-id>' --file "$demo_dir/provider.yaml"
+```
+
+### 4. Run Navigator against EnMaaS
+
+Set `enmaas_key_file` to a protected file containing the exact API key bytes
+without a trailing newline. Create the model Secret in the demo tenant.
+
+```sh
+oc -n evalhub-evaluations create secret generic enmaas-key \
+  --from-file=api-key="$enmaas_key_file"
+```
+
+In the copy of [`navigator-enmaas.yaml`](config/navigator-enmaas.yaml), replace
+`REPLACE_WITH_PROVIDER_ID` with the provider's returned `resource.id`. The demo
+calls GLM via OpenAI Responses and runs both Navigator goldens with
+deterministic checks. To also run the judge, set `judge: true` and add an
+OpenAI-compatible `judge_model` under `parameters`. Set the benchmark's
+`primary_score.metric` to `judged_pass_rate` to report that score as primary.
+
+```sh
+export EVALHUB_PROFILE=rhoai-demo
+make -C evals/evalhub run CONFIG="$demo_dir/navigator-enmaas.yaml"
+```
+
+Copy the printed job ID into `JOB_IDS` to follow the run.
+
+```sh
+make -C evals/evalhub monitor JOB_IDS='<job-id>'
+```
+
+The monitor prints the job state, benchmark phases, and MLflow run IDs when
+available. Use the same job ID to download its artifacts.
+
+```sh
+make -C evals/evalhub download JOB_IDS='<job-id>'
+```
+
+### Run and monitor a sweep
+
+The [Navigator sweep manifests](config/navigator-sweep) run both goldens for
+OpenAI, GLM, and DeepSeek with the same DeepSeek judge. Use the registered
+provider's `resource.id` to prepare the three job manifests in `demo_dir`.
+
+```sh
+provider_id='<registered-provider-id>'
+for model in openai glm deepseek; do
+  sed "s/REPLACE_WITH_PROVIDER_ID/$provider_id/g" \
+    "evals/evalhub/config/navigator-sweep/$model.yaml" > "$demo_dir/$model.yaml"
+done
+```
+
+The Makefile uses `evalhub` and `jq` from `PATH` and the CLI's current
+connection settings. Set `EVALHUB=../../.venv/bin/evalhub` if you installed
+the CLI in the checkout's virtual environment. Supply absolute manifest paths
+or paths relative to `evals/evalhub`.
+
+```sh
+export EVALHUB_PROFILE=rhoai-demo
+make -C evals/evalhub run \
+  CONFIGS="$demo_dir/openai.yaml $demo_dir/glm.yaml $demo_dir/deepseek.yaml"
+make -C evals/evalhub monitor \
+  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>' POLL_INTERVAL=30
+make -C evals/evalhub download \
+  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>'
+```
+
+Use one manifest per job. `CONFIGS` is a space-separated list. Use `CONFIG`
+for a single path that contains spaces. The monitor checks all submitted IDs
+until they reach terminal states and exits with an error if any job fails,
+is partially failed, or is cancelled. Use `evalhub eval status <job-id>
+--format json` for the full result, including benchmark scores.
+
+## Run both skill benchmarks
+
+Copy [the checks-only job](examples/skills.yaml) or
+[the judged job](examples/skills-judged.yaml). Set both `provider_id` values
+to the registered provider ID and fill in `model.name`, `model.url`, and
+`model.auth.secret_ref`. For the judged job, set `judge_model` for both
+benchmarks. Submit the edited file with `make -C evals/evalhub run CONFIG=<file>`
+using your EvalHub profile. Clear the shell token with `unset EVALHUB_TOKEN`
+after the last CLI command.
+
+`agent_api` selects OpenAI Responses (default), OpenAI Chat Completions, or
+Anthropic Messages. Use the API base URL expected by the client, typically
+`https://host/v1` for OpenAI and `https://host` for Anthropic, and retain any
+gateway prefix. A proxied Messages endpoint must accept the bearer token
+injected by EvalHub's sidecar. Verify the endpoint and wire API together on the
+installed EvalHub release.
+
+For a judged run, set `judge_model` to an OpenAI Chat Completions model. The
+judge reuses the target URL and key by default. Put `judge_api-key` in the
+model Secret to use a separate key, and add `judge_url` for a separate
+endpoint. A Messages target typically needs a separate OpenAI-compatible
+judge URL. Keep keys in the Secret or local auth directory. See
+[EvalHub model authentication](https://eval-hub.github.io/guides/model-authentication/).
+
+### Agent turn and model proxy timeouts
+
+Both EvalHub skill benchmarks allow 600 seconds per agent turn by default.
+A turn can include multiple model requests and tool calls. Set
+`benchmarks[].parameters.turn_timeout_s` to a positive integer to override
+that budget. A `turn_timeout:<index>` outcome means the runner exhausted
+the budget for that turn. Allow enough time in the overall EvalHub job for
+all turns, both goldens, judging, and artifact export.
+
+EvalHub 1.0.2 introduced a separate five-minute sidecar deadline per model
+HTTP request. When a model request fails with HTTP 502, look for
+`Client.Timeout exceeded while awaiting headers` in the job pod's `sidecar`
+logs. [EvalHub sidecar timeout change](https://github.com/eval-hub/eval-hub/pull/1014).
+
+To inspect the generated deadline in seconds, set `job_id` to the Navigator
+job ID and run the following while its ConfigMap exists.
+
+```sh
+oc -n evalhub-evaluations get configmap -l "job_id=$job_id,benchmark_id=navigator" \
+  -o jsonpath='{.items[0].data.sidecar_config\.json}' |
+  jq '.model.http_timeout / 1000000000'
+```
+
+## Local EvalHub
+
+From the checkout, run
+`uv sync --locked --group skill-eval --group evalhub`. Install the EvalHub CLI
+with its local server extra in a separate environment, for example
+`uv tool install 'eval-hub-sdk[cli,server]==1.0.7'`. Start the server with
+`evalhub server start` and point the CLI at its local URL. Set
+`runtime.local.command` in `provider.yaml` to the absolute checkout path and
+register it with this server. If authentication is needed, set `secret_ref` to a
+`file:///absolute/path/to/auth-directory` URL. This directory uses the same
+key names as the cluster Secret.
+
+For jobs with tracking, configure `mlflow.tracking_uri` on the local server and
+set `MLFLOW_TRACKING_URI` in `runtime.local.env`. Remove `experiment` from the
+examples for a local smoke test without MLflow.
+
+## MLflow and replay
+
+On OpenShift, configure EvalHub's `mlflow.tracking_uri` and service CA. Grant
+the EvalHub service and job accounts access to the tenant workspace. The
+adapter uses the sidecar's tracking URI and reports the MLflow run ID after
+uploading the evidence. See
+[EvalHub MLflow configuration](https://eval-hub.github.io/guides/mlflow/).
+
+The `download` target reads each benchmark's MLflow run ID from EvalHub and
+downloads its artifact tree to `evals/results/evalhub-artifacts/<job-id>/<mlflow-run-id>/`.
+Override the root with `ARTIFACTS_DIR=/absolute/path`. The downloader uses
+Python 3 and `curl`. In the OpenShift demo it uses the current `oc` login,
+the job tenant's service CA, and a temporary port-forward to `service/mlflow`
+in `redhat-ods-applications`. Set `MLFLOW_NAMESPACE` if that service runs in
+another namespace. For a directly reachable artifact-serving MLflow server,
+set `MLFLOW_TRACKING_URI` and, if required, `MLFLOW_TRACKING_TOKEN`,
+`MLFLOW_WORKSPACE`, or `MLFLOW_TRACKING_SERVER_CERT_PATH`. The workspace defaults
+to each job's tenant. Set `MLFLOW_WORKSPACE` only when downloading jobs from a
+single tenant.
+
+Each benchmark's download includes `skill_history.jsonl` and the
+`<skill-run-id>/<attempt-id>/` directories with `artifact.json` and
+`messages.json`. Use an attempt ID from the JSONL to replay deterministic
+checks.
+
+```sh
+make eval-rescore ARGS="--results-root <download-dir> --attempt <id>"
+```
+
+When no export is configured, the adapter logs the results directory in the
+benchmark runtime. Local EvalHub retains it under its benchmark job directory.
+On OpenShift, use MLflow for evidence that needs to survive pod cleanup.
+
+To export optional turn traces, configure a separate OTLP endpoint with
+`RHOAI_EVAL_OTLP_ENDPOINT` and set the experiment header in
+`OTEL_EXPORTER_OTLP_TRACES_HEADERS`. The image includes the `trace` group.
+For local EvalHub, add `--group trace` to the checkout's sync command. See the
+[skill trace setup](../../docs/EVALS.md#optional-mlflow-traces).
+
+Live MCP cluster state is a follow-up for Navigator. Use a separate namespace
+with live model-selection fixtures and scoped read access before adapting the
+goldens to it. Live deployment runs also need write permissions and cleanup for
+their approved changes.

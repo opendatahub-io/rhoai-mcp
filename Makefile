@@ -96,7 +96,7 @@ test: ## Run tests (excluding evaluation tests)
 	uv run pytest tests/ --ignore=tests/evals -v
 
 test-evals: ## Run offline evaluation tests
-	uv run --group skill-eval pytest tests/evals -v --tb=short
+	uv run --group skill-eval --group evalhub pytest tests/evals -v --tb=short
 
 test-unit: ## Run unit tests only (training domain)
 	uv run pytest tests/training -v

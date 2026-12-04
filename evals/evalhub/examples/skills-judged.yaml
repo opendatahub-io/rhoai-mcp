@@ -1,0 +1,29 @@
+name: rhoai-skills-judged
+model:
+  url: https://model.example/v1
+  name: tool-capable-model
+  auth:
+    secret_ref: skill-model-auth
+benchmarks:
+  - id: navigator
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: true
+      judge_model: openai-compatible-judge
+    primary_score:
+      metric: judged_pass_rate
+    pass_criteria:
+      threshold: 1.0
+  - id: navigator-deploy
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: true
+      judge_model: openai-compatible-judge
+    primary_score:
+      metric: judged_pass_rate
+    pass_criteria:
+      threshold: 1.0
+experiment:
+  name: rhoai-skills

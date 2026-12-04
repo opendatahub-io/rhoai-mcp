@@ -7,6 +7,13 @@ name: Smoke E2E (KinD)
 # migration). Deliberately smoke-level: no gateway, no model-serving tool
 # calls, no JWT/OIDC mode — that breadth stays in opendatahub-tests.
 # Layering is documented in README.md ("Testing layers").
+#
+# Gated on PRs by the `changes` job: the lane runs only when smoke-relevant
+# files changed. `smoke` is a required check (ruleset "Required smoke
+# check"), and a job skipped via `if:` counts as success for required
+# checks — whereas a workflow-level `paths:` filter would leave the required
+# check pending forever and block the PR. Push to main and manual dispatch
+# always run.
 
 on:
   push:
@@ -23,8 +30,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect smoke-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      smoke: ${{ steps.detect.outputs.smoke }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history so the PR diff against origin/main is computable.
+          # No repository code runs in this job, but credentials are still
+          # not persisted (CWE-522).
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect smoke-relevant changes
+        id: detect
+        run: |
+          set -euo pipefail
+          # Non-PR events (push to main, workflow_dispatch) always run the lane.
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Smoke-relevant inputs: server code and packaging (image build:
+          # src/, Containerfile, pyproject.toml, uv.lock — README.md is a
+          # build input but not behavioral), the KinD deployment (ci/kind
+          # overlay and its deploy/kustomize/base), the smoke client, and
+          # this workflow itself. The diff is captured into a variable so a
+          # git failure aborts the step (fail closed — see the smoke job's
+          # `if:`) instead of being swallowed by the `if` condition.
+          changed="$(git diff --name-only "origin/main...HEAD")"
+          if printf '%s\n' "$changed" | grep -Eq \
+            '^(src/|Containerfile$|pyproject\.toml$|uv\.lock$|ci/kind/|ci/smoke/|deploy/kustomize/base/|\.github/workflows/smoke-kind\.yml$)'; then
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "smoke=false" >> "$GITHUB_OUTPUT"
+          fi
+
   smoke:
     name: smoke
+    needs: changes
+    # Fail closed: if the detection job itself fails (empty output), run the
+    # lane rather than silently skipping the required check.
+    if: needs.changes.outputs.smoke != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 

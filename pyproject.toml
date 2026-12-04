@@ -64,16 +64,14 @@ dev = [
 eval = [
     "deepeval>=3.7.0",
     "openai>=1.0.0",
-    "anthropic>=0.40.0",
+    "anthropic>=2.17.0,<3",
     "google-genai>=1.0.0",
 ]
 evalhub = [
     "eval-hub-sdk[adapter]==1.0.7",
 ]
 skill-eval = [
-    # EnMaaS /v1/messages requires x-api-key; Anthropic SDK 2 sends Bearer auth.
-    # Remove this constraint once https://redhat.atlassian.net/browse/ENMAAS-53 is resolved.
-    "anthropic>=1.15.0,<2",
+    "anthropic>=2.17.0,<3",
     "deepeval>=4.3,<5",
     "pydantic-ai-harness[skills]>=0.64,<1",
     "pydantic-ai-slim[anthropic,mcp,openai]>=2.64,<3",

@@ -41,7 +41,9 @@ async def test_opus_uses_native_messages_and_replays_tool_result(
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "api.enmaas.devshift.net"
         assert request.url.path == "/v1/messages"
-        assert request.headers["x-api-key"] == "test-enmaas-key"
+        assert request.headers["authorization"] == "Bearer test-enmaas-key"
+        assert "x-api-key" not in request.headers
+        assert request.headers["anthropic-version"] == "2026-10-21"
         body = json.loads(request.content)
         assert body["model"] == "claude-opus-4-6"
         assert "temperature" not in body

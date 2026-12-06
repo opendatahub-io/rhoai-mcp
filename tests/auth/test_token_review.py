@@ -193,6 +193,13 @@ class TestOcpUserResourceName:
 
         assert _ocp_user_resource_name("alice") == "alice"
 
+    def test_already_encoded_name_passes_through(self) -> None:
+        """A name already carrying the b64: prefix is not re-encoded (idempotency)."""
+        from rhoai_mcp.auth.token_review import _ocp_user_resource_name
+
+        encoded = "b64:c3lzdGVtOnNlcnZpY2VhY2NvdW50OnJob2FpLW1jcDptY3AtZ2F0ZXdheS1icm9rZXI"
+        assert _ocp_user_resource_name(encoded) == encoded
+
     def test_serviceaccount_username_b64_encoded(self) -> None:
         """Colon-containing usernames address the User resource as b64:<base64url>.
 

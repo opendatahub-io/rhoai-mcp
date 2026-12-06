@@ -21,8 +21,10 @@ def _ocp_user_resource_name(username: str) -> str:
     colon-name is rejected with a 422. Found on the 2026-12-04 gateway
     validation run: the broker's SA identity failed every OCP-groups
     fetch with exactly that 422, silently degrading group-based RBAC.
+    Idempotent: a name already carrying the ``b64:`` prefix passes
+    through unchanged (re-encoding would corrupt it).
     """
-    if ":" not in username:
+    if ":" not in username or username.startswith("b64:"):
         return username
     encoded = base64.urlsafe_b64encode(username.encode()).decode().rstrip("=")
     return f"b64:{encoded}"

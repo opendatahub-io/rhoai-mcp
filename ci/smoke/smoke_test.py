@@ -129,6 +129,25 @@ def check_health() -> None:
         assert response.status == 200, f"health returned {response.status}"
 
 
+def check_protected_resource_metadata() -> None:
+    """T09: the RFC 9728 metadata document answers unauthenticated (RHAI-14641).
+
+    The metadata endpoint is how RFC 9728 clients discover the authorization
+    servers — it must be reachable without a token (it is the pointer TO
+    auth, not a protected resource itself) and carry the required fields.
+    """
+    with urllib.request.urlopen(
+        f"{BASE_URL}/.well-known/oauth-protected-resource", timeout=10
+    ) as response:
+        assert response.status == 200, f"metadata returned {response.status}"
+        body = json.loads(response.read())
+    assert "resource" in body, f"missing 'resource': {sorted(body)}"
+    assert "authorization_servers" in body, f"missing 'authorization_servers': {sorted(body)}"
+    assert isinstance(body["authorization_servers"], list) and body["authorization_servers"], (
+        "authorization_servers must be a non-empty list"
+    )
+
+
 def check_unauthenticated_rejected() -> None:
     request = urllib.request.Request(
         f"{BASE_URL}/mcp",
@@ -455,6 +474,7 @@ def main() -> int:
     check("T06 ungoverned tool call succeeds", check_ungoverned_call_succeeds)
     check("T07 token rotation honored mid-session", check_token_rotation_mid_session)
     check("T08 RoleBinding freshness on next call", check_rolebinding_freshness)
+    check("T09 protected-resource metadata answers", check_protected_resource_metadata)
 
     if failures:
         print(f"\n{len(failures)} check(s) FAILED")

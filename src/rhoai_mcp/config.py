@@ -140,7 +140,11 @@ class RHOAIConfig(BaseSettings):
         description=(
             "Run Streamable HTTP without server-side sessions (the SDK's "
             "stateless_http flag). Default is stateful: sessions live in memory, "
-            "so round-robin balancing requires sticky routing"
+            "so round-robin balancing requires sticky routing. Required when "
+            "deployed behind the MCP Gateway: the gateway's broker imports "
+            "backend catalogs with session-less requests, which stateful "
+            "backends reject — without this flag the server's tools are "
+            "invisible through the gateway (verified 2026-12-07, RHAI-14636)"
         ),
     )
 

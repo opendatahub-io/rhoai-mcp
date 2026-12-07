@@ -150,7 +150,12 @@ Streamable HTTP mode is stateful: sessions live in memory, so a client whose req
 a different replica fails. Round-robin balancing therefore requires sticky routing in the
 default mode; setting `RHOAI_MCP_STATELESS_HTTP=true`
 ([RHAI-59232](https://redhat.atlassian.net/browse/RHAI-59232)) enables the SDK's stateless
-mode, which needs no server-side sessions. One requirement applies to multi-replica
+mode, which needs no server-side sessions. **Behind the MCP Gateway, stateless mode is
+required, not optional**: the gateway's broker imports backend catalogs with session-less
+requests, which stateful backends reject (`Missing session ID`) — without
+`RHOAI_MCP_STATELESS_HTTP=true`, the server's tools are invisible through the gateway on
+every client route (verified 2026-12-07, [RHAI-14636](https://redhat.atlassian.net/browse/RHAI-14636)).
+One requirement applies to multi-replica
 deployments either way: workflow tokens are signed with `RHOAI_MCP_WORKFLOW_HMAC_SECRET`,
 which defaults to a per-process random value — every replica must share the same secret, or
 a token issued by one replica fails verification on another regardless of session mode (see

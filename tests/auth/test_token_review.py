@@ -182,3 +182,74 @@ class TestTokenReviewValidator:
             identity = await validator.validate_token("daves-token")
 
         assert identity.groups == ["system:authenticated", "team-a", "team-b"]
+
+
+class TestOcpUserResourceName:
+    """The b64 encoding for colon-containing usernames (2026-12-04 gateway-run finding)."""
+
+    def test_plain_username_unchanged(self) -> None:
+        """Usernames without a colon address the User resource directly."""
+        from rhoai_mcp.auth.token_review import _ocp_user_resource_name
+
+        assert _ocp_user_resource_name("alice") == "alice"
+
+    def test_already_encoded_name_passes_through(self) -> None:
+        """A name already carrying the b64: prefix is not re-encoded (idempotency)."""
+        from rhoai_mcp.auth.token_review import _ocp_user_resource_name
+
+        encoded = "b64:c3lzdGVtOnNlcnZpY2VhY2NvdW50OnJob2FpLW1jcDptY3AtZ2F0ZXdheS1icm9rZXI"
+        assert _ocp_user_resource_name(encoded) == encoded
+
+    def test_serviceaccount_username_b64_encoded(self) -> None:
+        """Colon-containing usernames address the User resource as b64:<base64url>.
+
+        OpenShift rejects raw colon-names with a 422 ('usernames that
+        contain ":" must begin with "b64:"') — found live: the gateway
+        broker's SA identity failed every OCP-groups fetch.
+        """
+        import base64
+
+        from rhoai_mcp.auth.token_review import _ocp_user_resource_name
+
+        name = "system:serviceaccount:rhoai-mcp:mcp-gateway-broker"
+        resource = _ocp_user_resource_name(name)
+        assert resource.startswith("b64:")
+        decoded = base64.urlsafe_b64decode(resource[4:] + "==").decode()
+        assert decoded == name
+        assert ":" not in resource[4:]
+
+    async def test_fetch_ocp_groups_uses_encoded_name(self) -> None:
+        """The groups fetch addresses the User resource with the encoded name."""
+        from unittest.mock import MagicMock
+
+        from rhoai_mcp.auth.token_review import (
+            TokenReviewValidator,
+            _ocp_user_resource_name,
+        )
+
+        validator = TokenReviewValidator(MagicMock())
+
+        review_resp = _make_token_review_response(
+            authenticated=True,
+            username="system:serviceaccount:rhoai-mcp:mcp-gateway-broker",
+            uid="uid-broker",
+            groups=["system:serviceabbreviations"],
+        )
+
+        with (
+            patch.object(validator._authn_api, "create_token_review", return_value=review_resp),
+            patch.object(
+                validator._custom_api,
+                "get_cluster_custom_object",
+                return_value={"groups": ["cluster-admins"]},
+            ) as mock_get,
+        ):
+            identity = await validator.validate_token("broker-token")
+
+        mock_get.assert_called_once()
+        assert mock_get.call_args.kwargs["name"] == _ocp_user_resource_name(
+            "system:serviceaccount:rhoai-mcp:mcp-gateway-broker"
+        )
+        # token groups + OCP groups merged
+        assert "cluster-admins" in identity.groups
+        assert "system:serviceabbreviations" in identity.groups

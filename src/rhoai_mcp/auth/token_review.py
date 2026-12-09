@@ -1,6 +1,7 @@
 """TokenReview-based token validation for OCP OAuth tokens."""
 
 import asyncio
+import base64
 import logging
 
 from kubernetes import client as k8s_client  # type: ignore[import-untyped]
@@ -9,6 +10,24 @@ from rhoai_mcp.auth.oidc import ValidatedIdentity
 from rhoai_mcp.utils.errors import AuthenticationError
 
 logger = logging.getLogger(__name__)
+
+
+def _ocp_user_resource_name(username: str) -> str:
+    """The User resource name for a username, per OpenShift's encoding rule.
+
+    OpenShift requires usernames containing ``:`` (every
+    ``system:serviceaccount:...`` identity) to be addressed as
+    ``b64:<base64url(username)>`` in the User resource name — a raw
+    colon-name is rejected with a 422. Found on the 2026-12-04 gateway
+    validation run: the broker's SA identity failed every OCP-groups
+    fetch with exactly that 422, silently degrading group-based RBAC.
+    Idempotent: a name already carrying the ``b64:`` prefix passes
+    through unchanged (re-encoding would corrupt it).
+    """
+    if ":" not in username or username.startswith("b64:"):
+        return username
+    encoded = base64.urlsafe_b64encode(username.encode()).decode().rstrip("=")
+    return f"b64:{encoded}"
 
 
 class TokenReviewError(AuthenticationError):
@@ -91,7 +110,7 @@ class TokenReviewValidator:
                     group="user.openshift.io",
                     version="v1",
                     plural="users",
-                    name=username,
+                    name=_ocp_user_resource_name(username),
                 ),
                 timeout=10.0,
             )

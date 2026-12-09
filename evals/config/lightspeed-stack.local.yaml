@@ -7,6 +7,7 @@
 # with host.docker.internal so the container can reach the host services:
 #
 #   docker run -d -p 8443:8443 \
+#     -e OTEL_ANONYMIZATION_SECRET=eval-local-anonymization-secret \
 #     -v $(pwd)/evals/config/lightspeed-stack.local.yaml:/app/config.yaml:ro \
 #     --add-host=host.docker.internal:host-gateway \
 #     quay.io/lightspeed-core/lightspeed-stack:latest \

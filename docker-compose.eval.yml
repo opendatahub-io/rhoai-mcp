@@ -55,6 +55,10 @@ services:
     # TODO: Pin to a specific version once a stable release tag is available
     image: ${LCS_IMAGE:-quay.io/lightspeed-core/lightspeed-stack:latest}
     command: ["-c", "/app/config/lightspeed-stack.yaml"]
+    environment:
+      # Required by lightspeed-stack: queries fail with 500 when unset.
+      # Only anonymizes OTEL traces; local eval value is fine.
+      OTEL_ANONYMIZATION_SECRET: ${OTEL_ANONYMIZATION_SECRET:-eval-local-anonymization-secret}
     volumes:
       - ./evals/config/lightspeed-stack.yaml:/app/config/lightspeed-stack.yaml:ro,z
     ports:

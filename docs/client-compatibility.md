@@ -3,8 +3,9 @@
 **Story:** [RHAI-14644](https://redhat.atlassian.net/browse/RHAI-14644) · **Server:** rhoai-mcp on mcp 2.3.0 (protocol 2026-07-28)
 · **Verified:** 2026-12-08, live against the v2 server (direct and through the MCP Gateway)
 
-This document states which MCP clients work with rhoai-mcp, what protocol version each
-negotiates, and the one gateway-specific behavior to know about.
+This document states which MCP clients work with rhoai-mcp — both directly and through
+the **MCP Gateway** — what protocol version each negotiates, and the one gateway behavior
+that decides which clients see the server's tools there.
 
 ---
 
@@ -36,9 +37,9 @@ MCP Gateway must speak the 2026 protocol to see the server's tools.
 | **Claude Desktop** | stdio | 2026-07-28 | ✅ | n/a (stdio only) | Same SDK lineage as Claude Code |
 | **VS Code (Copilot Chat)** | stdio, streamable-http, SSE | varies by VS Code version | ✅ | ⚠️ (1) | Supports streamable-http; verify the client's protocol version if using the gateway path |
 | **GitHub.com Copilot (cloud agent)** | stdio, HTTP | varies | ✅ | ⚠️ (1) | Static headers or `COPILOT_MCP_*` secrets |
-| **Codex (OpenAI)** | HTTP | 2025-11-25 (2) | ✅ | ❌ (3) | See `docs/copilot-integration.md` for the OpenAI-specific config |
+| **Codex (OpenAI)** | HTTP | 2025-11-25 (2) | ✅ | ❌ (3) | Client configuration: the [Codex section of the README](../README.md#codex) |
 | **Python SDK (mcp 2.3.0)** | all | 2026-07-28 | ✅ | ✅ | The fastmcp/mcp SDK client auto-negotiates via `server/discover` |
-| **Raw JSON-RPC** | any | any | ✅ | ❌ (3) | The smoke-lane client; session-based 2025-era initialization works direct |
+| **Raw JSON-RPC** | any | any | ✅ | ⚠️ (3) | The smoke-lane client; direct works at any protocol era, the gateway needs 2026-era headers and `_meta` |
 
 **Notes:**
 

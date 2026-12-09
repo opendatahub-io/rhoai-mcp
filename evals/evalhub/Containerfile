@@ -1,4 +1,4 @@
-FROM quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261111.1@sha256:cdcd220a045aedaf7dc45937bb1848affba9450174758717ca042343593e2093
+FROM quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261204.1@sha256:4020f50da6323909dde30c39d20d7da09f04dfd550ff7dee8a8e81aafd5b0f31
 
 WORKDIR /opt/app-root/src
 COPY pyproject.toml uv.lock README.md ./

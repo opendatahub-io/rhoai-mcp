@@ -3,12 +3,13 @@
 # Configures:
 # - Remote inference provider (Gemini by default)
 # - Agent with tool runtime
-# - Model registration
+# - vector_io + files, required by the meta-reference agents provider
 #
 # Environment variables (use llama-stack's ${env.VAR:=default} syntax):
 #   INFERENCE_MODEL: Model identifier (default: gemini-2.5-flash)
 #   GEMINI_API_KEY: API key for Gemini provider
 #   INFERENCE_API_KEY: Alternative API key env var
+#   SQLITE_STORE_DIR: Base dir for sqlite-vec/files stores (default: /data)
 
 version: 2
 image_name: starter
@@ -17,6 +18,8 @@ apis:
   - inference
   - agents
   - tool_runtime
+  - vector_io
+  - files
 
 providers:
   inference:
@@ -33,11 +36,32 @@ providers:
           agent_state:
             backend: kv_default
             namespace: agents
+          responses:
+            backend: sql_default
+            table_name: responses
 
   tool_runtime:
     - provider_id: mcp-runtime
       provider_type: remote::model-context-protocol
       config: {}
+
+  vector_io:
+    - provider_id: sqlite-vec
+      provider_type: inline::sqlite-vec
+      config:
+        db_path: ${env.SQLITE_STORE_DIR:=/data}/sqlite_vec.db
+        persistence:
+          backend: kv_default
+          namespace: vector_io::sqlite_vec
+
+  files:
+    - provider_id: localfs
+      provider_type: inline::localfs
+      config:
+        storage_dir: ${env.SQLITE_STORE_DIR:=/data}/files
+        metadata_store:
+          backend: sql_default
+          table_name: files_metadata
 
 registered_resources:
   models:

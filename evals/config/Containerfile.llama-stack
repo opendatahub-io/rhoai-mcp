@@ -17,8 +17,13 @@ RUN pip install --no-cache-dir \
     "llama-stack==0.4.3" \
     "llama-stack-api==0.4.3" \
     "mcp==1.8.0" \
+    "pydantic<2.12" \
     "sqlite-vec" \
     "numpy"
+
+# SQLite/files stores for the vector_io and files providers (llama-stack-run.yaml)
+RUN mkdir -p /data
+ENV SQLITE_STORE_DIR=/data
 
 EXPOSE 8321
 

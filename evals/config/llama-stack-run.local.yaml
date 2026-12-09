@@ -1,22 +1,6 @@
-# Llama Stack run configuration — native (non-container) local run.
-#
-# Use this file when running llama-stack directly on the host instead of via
-# docker-compose.eval.yml (e.g. when a compose provider is not available):
-#
-#   uv tool install 'llama-stack==0.4.3' \
-#     --with 'llama-stack-api==0.4.3' \
-#     --with 'mcp==1.8.0' \
-#     --with 'sqlite-vec' \
-#     --with 'numpy'
-#
-#   GEMINI_API_KEY=... INFERENCE_MODEL=models/gemini-2.5-flash \
-#     llama stack run evals/config/llama-stack-run.local.yaml --port 8321
-#
-# Differences vs llama-stack-run.yaml (the container variant):
-# - The default model id uses the `models/` prefix: the Gemini provider's
-#   OpenAI-compatible endpoint returns model ids in `models/<name>` form, and
-#   llama-stack looks models up by that exact id when not calling through the
-#   container registration path.
+# Local override of llama-stack-run.yaml for Apple Silicon / native (non-Docker) runs.
+# Adds vector_io (required by meta-reference agents provider).
+# Use: llama stack run evals/config/llama-stack-run.local.yaml --port 8321
 
 version: 2
 image_name: starter
@@ -25,6 +9,8 @@ apis:
   - inference
   - agents
   - tool_runtime
+  - vector_io
+  - files
 
 providers:
   inference:
@@ -41,14 +27,35 @@ providers:
           agent_state:
             backend: kv_default
             namespace: agents
+          responses:
+            backend: sql_default
+            table_name: responses
 
   tool_runtime:
     - provider_id: mcp-runtime
       provider_type: remote::model-context-protocol
       config: {}
 
+  vector_io:
+    - provider_id: sqlite-vec
+      provider_type: inline::sqlite-vec
+      config:
+        db_path: ${env.SQLITE_STORE_DIR:=~/.llama/distributions}/sqlite_vec.db
+        persistence:
+          backend: kv_default
+          namespace: vector_io::sqlite_vec
+
+  files:
+    - provider_id: localfs
+      provider_type: inline::localfs
+      config:
+        storage_dir: ${env.SQLITE_STORE_DIR:=~/.llama/distributions}/files
+        metadata_store:
+          backend: sql_default
+          table_name: files_metadata
+
 registered_resources:
   models:
-    - model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}
+    - model_id: ${env.INFERENCE_MODEL:=gemini-2.5-flash}
       provider_id: gemini
-      provider_model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}
+      provider_model_id: ${env.INFERENCE_MODEL:=gemini-2.5-flash}

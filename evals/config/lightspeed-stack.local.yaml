@@ -1,0 +1,34 @@
+# Lightspeed Core Stack (LCS) configuration — local hybrid run.
+#
+# Use this file when llama-stack and rhoai-mcp run natively on the host and
+# only lightspeed-stack runs in a container (e.g. when a compose provider is
+# not available). It differs from lightspeed-stack.yaml (the container
+# variant) only in service addresses: Docker service DNS names are replaced
+# with host.docker.internal so the container can reach the host services:
+#
+#   docker run -d -p 8443:8443 \
+#     -v $(pwd)/evals/config/lightspeed-stack.local.yaml:/app/config.yaml:ro \
+#     --add-host=host.docker.internal:host-gateway \
+#     quay.io/lightspeed-core/lightspeed-stack:latest \
+#     -c /app/config.yaml
+
+name: rhoai-eval-local
+
+service:
+  host: "0.0.0.0"
+  port: 8443
+
+llama_stack:
+  url: http://host.docker.internal:8321
+
+inference:
+  default_model: gemini/models/gemini-2.5-flash
+  default_provider: gemini
+
+user_data_collection:
+  feedback_enabled: false
+  transcripts_enabled: false
+
+mcp_servers:
+  - name: rhoai-mcp
+    url: http://host.docker.internal:8000/sse

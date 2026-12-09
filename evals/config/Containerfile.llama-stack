@@ -1,0 +1,29 @@
+# Llama Stack image for the eval compose stack.
+#
+# docker.io/llamastack/distribution-starter:0.4.3 does not exist on Docker Hub,
+# so this image reproduces the pinned llama-stack distribution used by the eval
+# suite (see docs/EVALS.md; tracked as RHAI-150296).
+#
+# Pins:
+#   llama-stack 0.4.3  — version the eval stack was built for
+#   llama-stack-api    — unpinned upstream; must match llama-stack
+#   mcp 1.8.0          — newest version exposing names llama-stack 0.4.3 expects
+#
+# Build: docker build -f evals/config/Containerfile.llama-stack -t llama-stack-eval:0.4.3 .
+
+FROM python:3.12-slim
+
+RUN pip install --no-cache-dir \
+    "llama-stack==0.4.3" \
+    "llama-stack-api==0.4.3" \
+    "mcp==1.8.0" \
+    "sqlite-vec" \
+    "numpy"
+
+EXPOSE 8321
+
+# The run config is mounted at /config/llama-stack-run.yaml by docker-compose.eval.yml
+CMD ["llama", "stack", "run", "/config/llama-stack-run.yaml", "--port", "8321"]
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8321/v1/health', timeout=5)"

@@ -1,0 +1,54 @@
+# Llama Stack run configuration — native (non-container) local run.
+#
+# Use this file when running llama-stack directly on the host instead of via
+# docker-compose.eval.yml (e.g. when a compose provider is not available):
+#
+#   uv tool install 'llama-stack==0.4.3' \
+#     --with 'llama-stack-api==0.4.3' \
+#     --with 'mcp==1.8.0' \
+#     --with 'sqlite-vec' \
+#     --with 'numpy'
+#
+#   GEMINI_API_KEY=... INFERENCE_MODEL=models/gemini-2.5-flash \
+#     llama stack run evals/config/llama-stack-run.local.yaml --port 8321
+#
+# Differences vs llama-stack-run.yaml (the container variant):
+# - The default model id uses the `models/` prefix: the Gemini provider's
+#   OpenAI-compatible endpoint returns model ids in `models/<name>` form, and
+#   llama-stack looks models up by that exact id when not calling through the
+#   container registration path.
+
+version: 2
+image_name: starter
+
+apis:
+  - inference
+  - agents
+  - tool_runtime
+
+providers:
+  inference:
+    - provider_id: gemini
+      provider_type: remote::gemini
+      config:
+        api_key: ${env.GEMINI_API_KEY:=}
+
+  agents:
+    - provider_id: meta-reference
+      provider_type: inline::meta-reference
+      config:
+        persistence:
+          agent_state:
+            backend: kv_default
+            namespace: agents
+
+  tool_runtime:
+    - provider_id: mcp-runtime
+      provider_type: remote::model-context-protocol
+      config: {}
+
+registered_resources:
+  models:
+    - model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}
+      provider_id: gemini
+      provider_model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}

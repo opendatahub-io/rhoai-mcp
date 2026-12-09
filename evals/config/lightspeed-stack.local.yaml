@@ -32,4 +32,4 @@ user_data_collection:
 
 mcp_servers:
   - name: rhoai-mcp
-    url: http://host.docker.internal:8000/sse
+    url: http://host.docker.internal:8000/mcp

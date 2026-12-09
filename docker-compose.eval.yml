@@ -1,7 +1,7 @@
 # Docker Compose for RHOAI MCP evaluation stack
 #
 # Services:
-#   rhoai-mcp:  MCP server with mock K8s cluster (SSE transport)
+#   rhoai-mcp:  MCP server with mock K8s cluster (streamable-http transport)
 #   llama-stack: Llama Stack inference + agent APIs
 #   lightspeed-stack: LCS REST API (routes queries through llama-stack to rhoai-mcp)
 #
@@ -18,7 +18,11 @@ services:
     environment:
       RHOAI_MCP_HOST: "0.0.0.0"
       RHOAI_MCP_PORT: "8000"
-      RHOAI_MCP_TRANSPORT: "sse"
+      # llama-stack 0.4.3's MCP tool-runtime speaks streamable-http (POSTing
+      # to the given URL); against the SSE transport every POST to /sse is a
+      # 405 and tool sessions never establish. Serve the v2 streamable-http
+      # transport at /mcp, matching the LCS mcp_servers URL.
+      RHOAI_MCP_TRANSPORT: "streamable-http"
       RHOAI_MCP_LOG_LEVEL: INFO
     ports:
       - "8000:8000"

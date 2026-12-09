@@ -22,4 +22,4 @@ user_data_collection:
 
 mcp_servers:
   - name: rhoai-mcp
-    url: http://rhoai-mcp:8000/sse
+    url: http://rhoai-mcp:8000/mcp

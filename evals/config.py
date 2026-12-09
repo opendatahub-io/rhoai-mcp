@@ -63,7 +63,7 @@ class EvalConfig(BaseSettings):
         description="rhoai-mcp server endpoint for tool schema discovery",
     )
     rhoai_mcp_transport: str = Field(
-        default="sse",
+        default="streamable-http",
         description="MCP transport: 'streamable-http' or 'sse'",
     )
 

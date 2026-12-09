@@ -157,6 +157,31 @@ jobs:
             exit 1
           fi
 
+      # Diagnostic (RHAI-150296): llama-stack's Gemini provider returns
+      # "OpenAI response failed: Error code: 400" on agent turns. Probe
+      # Gemini's OpenAI-compatible endpoint with both model-id forms to see
+      # which one upstream accepts. Prints status + error body only, never
+      # the key.
+      - name: Probe Gemini model-id forms
+        env:
+          GEMINI_API_KEY: ${{ secrets.INFERENCE_API_KEY || secrets.GOOGLE_API_KEY }}
+        run: |
+          python - <<'EOF'
+          import json, os, urllib.error, urllib.request
+          for model in ("gemini-2.5-flash", "models/gemini-2.5-flash"):
+              req = urllib.request.Request(
+                  "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                  data=json.dumps({"model": model,
+                                   "messages": [{"role": "user", "content": "ping"}]}).encode(),
+                  headers={"Authorization": f"Bearer {os.environ['GEMINI_API_KEY']}",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      r.read()
+                      print(f"{model}: OK {r.status}")
+              except urllib.error.HTTPError as e:
+                  print(f"{model}: HTTP {e.code} {e.read()[:300]}")
+          EOF
       - name: Register inference model with llama-stack
         run: |
           MODEL="${INFERENCE_MODEL:-gemini-2.5-flash}"

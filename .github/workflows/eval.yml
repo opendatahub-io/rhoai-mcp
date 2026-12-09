@@ -182,6 +182,16 @@ jobs:
               except urllib.error.HTTPError as e:
                   print(f"{model}: HTTP {e.code} {e.read()[:300]}")
           EOF
+
+      # Diagnostic (RHAI-150296): dump the remote::gemini provider source from
+      # the llama-stack image so we can see which client library, base URL, and
+      # request parameters it uses when agent inference fails with 400.
+      - name: Dump llama-stack gemini provider source
+        run: |
+          docker compose -f docker-compose.eval.yml exec -T llama-stack sh -c '\
+            find /usr/local/lib/python3.12/site-packages/llama_stack/providers/remote -maxdepth 2 -name "*gemini*" ; \
+            head -c 4000 /usr/local/lib/python3.12/site-packages/llama_stack/providers/remote/gemini/gemini.py 2>/dev/null ; \
+            echo ; pip list 2>/dev/null | grep -i -E "openai|google-genai|google-generativeai"'
       - name: Register inference model with llama-stack
         run: |
           MODEL="${INFERENCE_MODEL:-gemini-2.5-flash}"

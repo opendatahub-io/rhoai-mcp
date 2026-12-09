@@ -6,7 +6,8 @@
 # - vector_io + files, required by the meta-reference agents provider
 #
 # Environment variables (use llama-stack's ${env.VAR:=default} syntax):
-#   INFERENCE_MODEL: Model identifier (default: gemini-2.5-flash)
+#   INFERENCE_MODEL: Model identifier (default: models/gemini-2.5-flash;
+#     the Gemini OpenAI-compatible endpoint returns model ids as "models/<name>")
 #   GEMINI_API_KEY: API key for Gemini provider
 #   INFERENCE_API_KEY: Alternative API key env var
 #   SQLITE_STORE_DIR: Base dir for sqlite-vec/files stores (default: /data)
@@ -65,6 +66,6 @@ providers:
 
 registered_resources:
   models:
-    - model_id: ${env.INFERENCE_MODEL:=gemini-2.5-flash}
+    - model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}
       provider_id: gemini
-      provider_model_id: ${env.INFERENCE_MODEL:=gemini-2.5-flash}
+      provider_model_id: ${env.INFERENCE_MODEL:=models/gemini-2.5-flash}

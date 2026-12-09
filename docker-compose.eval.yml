@@ -38,7 +38,9 @@ services:
     volumes:
       - ./evals/config/llama-stack-run.yaml:/config/llama-stack-run.yaml:ro,z
     environment:
-      INFERENCE_MODEL: ${INFERENCE_MODEL:-gemini-2.5-flash}
+      # Gemini's endpoint returns model ids as "models/<name>"; omitting the
+      # prefix fails llama-stack's model-availability check at registration.
+      INFERENCE_MODEL: ${INFERENCE_MODEL:-models/gemini-2.5-flash}
       GEMINI_API_KEY: ${INFERENCE_API_KEY:-}
     ports:
       - "8321:8321"

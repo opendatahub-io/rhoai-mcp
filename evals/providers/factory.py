@@ -40,6 +40,11 @@ def create_judge_llm(config: EvalConfig) -> Any:
             model_name=config.eval_model,
             api_key=key,
             base_url=config.judge_base_url,
+            **(
+                {"reasoning_effort": config.judge_reasoning_effort}
+                if config.judge_reasoning_effort
+                else {}
+            ),
         )
 
     if provider == LLMProvider.VLLM and not config.eval_model_base_url:
@@ -57,6 +62,11 @@ def create_judge_llm(config: EvalConfig) -> Any:
                 model_name=config.eval_model,
                 api_key=config.eval_api_key,
                 base_url=config.eval_model_base_url,
+                **(
+                    {"reasoning_effort": config.judge_reasoning_effort}
+                    if config.judge_reasoning_effort
+                    else {}
+                ),
             )
         # Plain OpenAI: return model name for DeepEval's built-in support
         return config.eval_model

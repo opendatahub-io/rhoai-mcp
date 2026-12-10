@@ -31,12 +31,13 @@ from deepeval.test_case import ConversationalTestCase, Turn
 
 from evals.metrics.scorecards import Scorecard, aggregate, prompt, reason
 
-CONVERSATION_METRIC_VERSION = "conversation-v3-items"
+CONVERSATION_METRIC_VERSION = "conversation-v4-items"
 
 
 class _ConversationTask(BaseConversationalMetric):
-    def __init__(self, *, context: str = "", **kwargs: Any) -> None:
+    def __init__(self, *, context: str = "", guidance: str = "", **kwargs: Any) -> None:
         self.context = context
+        self.guidance = guidance
         self._conversation_turns: list[Turn] | None = None
         self.scorecards: list[dict[str, Any]] = []
         if kwargs.get("eval_mode") not in (None, "llm"):
@@ -97,6 +98,7 @@ class _ConversationTask(BaseConversationalMetric):
                 rubrics[method],
                 task=kwargs["task"].task,
                 steps=kwargs["steps_taken"],
+                guidance=self.guidance if rubrics[method] == "completion" else "",
                 tools="\n".join(
                     str(kwargs.get(k, ""))
                     for k in ("available_tools", "available_resources", "available_prompts")

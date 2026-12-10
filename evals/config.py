@@ -7,7 +7,7 @@ from enum import StrEnum
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_JUDGE_MODEL = "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+DEFAULT_JUDGE_MODEL = "rits/zai-org/glm-5-3"
 
 
 class LLMProvider(StrEnum):
@@ -80,6 +80,10 @@ class EvalConfig(BaseSettings):
         default="",
         description="API key for the judge LLM",
     )
+    eval_reasoning_effort: str | None = Field(
+        default=None,
+        description="Reasoning effort for an OpenAI-compatible judge; empty omits it",
+    )
 
     # Judge LLM provider
     eval_provider: LLMProvider = Field(
@@ -125,3 +129,17 @@ class EvalConfig(BaseSettings):
 
             return ENMAAS_BASE_URL
         return self.eval_model_base_url
+
+    @property
+    def judge_reasoning_effort(self) -> str | None:
+        """Resolve effort only for the OpenAI-compatible judge wrapper."""
+        if self.eval_provider != LLMProvider.ENMAAS and not (
+            self.eval_provider in (LLMProvider.OPENAI, LLMProvider.VLLM, LLMProvider.AZURE)
+            and self.eval_model_base_url
+        ):
+            return None
+        if self.eval_reasoning_effort is not None:
+            return self.eval_reasoning_effort or None
+        if self.eval_provider == LLMProvider.ENMAAS and self.eval_model == DEFAULT_JUDGE_MODEL:
+            return "low"
+        return None

@@ -107,6 +107,7 @@ class TestRecordRoundTrip:
             ],
         )
         record.environment.eval_model_base_url = "https://api.enmaas.devshift.net/v1"
+        record.environment.eval_reasoning_effort = "low"
 
         (loaded,) = load_records(str(write(tmp_path, record)))
 
@@ -125,6 +126,7 @@ class TestRecordRoundTrip:
         assert loaded.rubric_version == "v1"
         assert loaded.metrics[0].version == "conversation-v2"
         assert loaded.environment.eval_model_base_url == "https://api.enmaas.devshift.net/v1"
+        assert loaded.environment.eval_reasoning_effort == "low"
 
     def test_check_results_survive_with_their_status(self, tmp_path: Path) -> None:
         """``unexercised`` must not be flattened into pass/fail on reload."""

@@ -46,10 +46,54 @@ def test_normal_scoring_keeps_item_evidence_without_extra_judge_calls() -> None:
     assert len(records) == 3
     assert [len(r.scorecards) for r in records] == [2, 1, 0]
     assert all(r.success for r in records)
-    assert records[0].version == "conversation-v3-items"
+    assert records[0].version == "conversation-v4-items"
     assert records[2].version == "v2"
     assert records[2].score == 0.9  # DeepEval normalizes the supplied 9/10 GEval grade.
     assert judge.calls == 4
+
+
+@pytest.mark.parametrize("skill", ["navigator", "navigator-deploy"])
+def test_completion_guidance_is_scoped_to_navigator(skill: str) -> None:
+    from evals.agent.transcript import from_pydantic_ai
+    from evals.config import EvalConfig
+    from evals.metrics.scorecards import Scorecard
+    from evals.skills.agreement import QPS_ROUNDING_TOLERANCE
+    from evals.skills.attempt import _score
+    from evals.skills.checks import CheckReport
+    from evals.skills.rubrics import NAVIGATOR_COMPLETION_GUIDANCE
+
+    from tests.evals.test_conversation_metrics import UnusedJudge
+    from tests.evals.test_scorecards import card
+    from tests.evals.test_skill_agreement import workflow
+
+    class CapturingJudge(UnusedJudge):
+        def __init__(self) -> None:
+            self.prompts: dict[str, str] = {}
+
+        def generate(self, text: str, schema: Any = None, **_kwargs: Any) -> Any:
+            if schema is Scorecard:
+                rubric = text.split("Evaluate the ", 1)[1].split(" dimension", 1)[0]
+                self.prompts[rubric] = text
+                return schema.model_validate(card(rubric))
+            return schema(score=9, reason="offline fidelity grade")
+
+    judge = CapturingJudge()
+    _score(
+        from_pydantic_ai(workflow(deploy=skill == "navigator-deploy")),
+        [],
+        skill,
+        EvalConfig(_env_file=None),
+        judge,
+        CheckReport(),
+        scenario="Scenario intent",
+    )
+
+    assert set(judge.prompts) == {"tools", "arguments", "completion"}
+    assert NAVIGATOR_COMPLETION_GUIDANCE not in judge.prompts["tools"]
+    assert NAVIGATOR_COMPLETION_GUIDANCE not in judge.prompts["arguments"]
+    assert (NAVIGATOR_COMPLETION_GUIDANCE in judge.prompts["completion"]) == (skill == "navigator")
+    if skill == "navigator":
+        assert f"up to {QPS_ROUNDING_TOLERANCE:g} QPS" in judge.prompts["completion"]
 
 
 def test_fidelity_judge_error_is_a_failed_metric() -> None:

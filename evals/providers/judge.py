@@ -41,8 +41,10 @@ class OpenAIJudgeLLM(DeepEvalBaseLLM):
         model_name: str,
         api_key: str,
         base_url: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self._model_name = model_name
+        self._reasoning_effort = reasoning_effort
         from openai import AsyncOpenAI, OpenAI
 
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
@@ -56,6 +58,8 @@ class OpenAIJudgeLLM(DeepEvalBaseLLM):
 
     def _prepare(self, prompt: str, schema: Any, kwargs: dict[str, Any]) -> str:
         """Apply JSON-mode settings when a schema is requested."""
+        if self._reasoning_effort is not None:
+            kwargs.setdefault("reasoning_effort", self._reasoning_effort)
         if schema is not None:
             # OpenAI-compatible JSON mode requires "json" to appear in the prompt.
             kwargs.setdefault("response_format", {"type": "json_object"})

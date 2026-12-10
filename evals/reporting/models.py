@@ -44,6 +44,7 @@ class EnvironmentRecord:
     mcp_use_threshold: float
     task_completion_threshold: float
     eval_model_base_url: str = ""
+    eval_reasoning_effort: str = ""
     fidelity_threshold: float = 0.8
 
 

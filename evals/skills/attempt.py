@@ -285,6 +285,9 @@ def score_artifact(
             mcp_use_threshold=config.mcp_use_threshold,
             task_completion_threshold=config.task_completion_threshold,
             eval_model_base_url=config.judge_base_url or "",
+            eval_reasoning_effort=(config.judge_reasoning_effort or "")
+            if judge is not None
+            else "",
         ),
         metrics=metrics,
         turns=turns if turns is not None else int(meta.get("turns_completed", 0) or 0),
@@ -390,6 +393,7 @@ def _score(
         create_task_completion_metric,
     )
     from evals.metrics.conversation import CONVERSATION_METRIC_VERSION
+    from evals.skills.rubrics import completion_guidance
 
     started = time.monotonic()
     try:
@@ -412,7 +416,9 @@ def _score(
     context = f"{scenario}\n\n{transcript.skill_body(skill) or ''}"
     metrics = [
         create_multi_turn_mcp_use_metric(config, model=judge, context=context),
-        create_task_completion_metric(config, model=judge, context=context),
+        create_task_completion_metric(
+            config, model=judge, context=context, guidance=completion_guidance(skill)
+        ),
     ]
 
     try:

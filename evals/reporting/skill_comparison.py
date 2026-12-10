@@ -164,6 +164,11 @@ def _configuration(records: list[EvalRecord]) -> dict[str, Any]:
         "rubric_version": _single({r.rubric_version for r in records}, "rubric version"),
         "judge_provider": _single({r.environment.eval_provider for r in records}, "judge provider"),
         "judge_model": _single({r.environment.eval_model for r in records}, "judge model"),
+        "judge_reasoning_effort": _single(
+            {r.environment.eval_reasoning_effort for r in records},
+            "judge reasoning effort",
+            allow_empty=True,
+        ),
         "judge_endpoint": _single(
             {r.environment.eval_model_base_url for r in records}, "judge endpoint", allow_empty=True
         ),
@@ -379,6 +384,11 @@ def build_skill_comparison(
         ):
             if judge.get(name) != configuration[field_name]:
                 raise ValueError(f"Cohort judge {name} differs from selected records")
+        if (
+            "reasoning_effort" in judge
+            and judge["reasoning_effort"] != configuration["judge_reasoning_effort"]
+        ):
+            raise ValueError("Cohort judge reasoning effort differs from selected records")
         if frozen.get("versions", {}).get("fidelity") != configuration["rubric_version"]:
             raise ValueError("Cohort rubric version differs from selected records")
         thresholds = frozen.get("thresholds", {})
@@ -628,6 +638,11 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
         )
     prefix = "## " if fmt == "markdown" else ""
     config = report.configuration
+    judge_effort = (
+        f" (reasoning effort: {config['judge_reasoning_effort']})"
+        if config["judge_reasoning_effort"]
+        else ""
+    )
     cutoffs = "; ".join(
         f"{key}: {metric['threshold']:.2f} ({metric['version']})"
         for key, name in QUALITY_METRICS.items()
@@ -636,7 +651,7 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
     sections = [
         f"{prefix}Navigator model comparison",
         "",
-        f"Skill {config['skill_sha']} | source {config['source_commit']} | judge {config['judge_provider']}/{config['judge_model']} | rubric {config['rubric_version']}",
+        f"Skill {config['skill_sha']} | source {config['source_commit']} | judge {config['judge_provider']}/{config['judge_model']}{judge_effort} | rubric {config['rubric_version']}",
         "",
         f"{len(report.attempts)} conversations; {sum(m.passed for m in report.models)}/{len(report.attempts)} overall passes. Cutoffs: {cutoffs or 'unavailable'}.",
         "",

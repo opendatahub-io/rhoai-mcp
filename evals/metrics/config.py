@@ -44,7 +44,7 @@ def create_multi_turn_mcp_use_metric(
 
 
 def create_task_completion_metric(
-    config: EvalConfig, model: Any = None, *, context: str | None = None
+    config: EvalConfig, model: Any = None, *, context: str | None = None, guidance: str = ""
 ) -> _MCPTaskCompletionMetric:
     """Create an MCP task completion metric with configured thresholds."""
     from deepeval.metrics import MCPTaskCompletionMetric
@@ -56,8 +56,11 @@ def create_task_completion_metric(
             threshold=config.task_completion_threshold,
             model=model if model is not None else create_judge_llm(config),
             context=context,
+            guidance=guidance,
             include_reason=True,
         )
+    if guidance:
+        raise ValueError("Completion guidance requires a conversation context")
     return MCPTaskCompletionMetric(
         threshold=config.task_completion_threshold,
         model=model if model is not None else create_judge_llm(config),

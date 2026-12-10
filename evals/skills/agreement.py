@@ -44,6 +44,8 @@ NUMERIC_FIELDS = {
     "replicas",
 }
 
+QPS_ROUNDING_TOLERANCE = 0.0005
+
 
 @dataclass(frozen=True)
 class SelectionExpectation:
@@ -97,7 +99,7 @@ def same(field: str, actual: Any, expected: Any) -> bool:
             return False
         # Handoffs commonly round QPS to three decimals; all other numbers
         # must agree exactly. Non-finite values never establish agreement.
-        tolerance = 0.0005 if field == "expected_qps" else 0.0
+        tolerance = QPS_ROUNDING_TOLERANCE if field == "expected_qps" else 0.0
         return (
             math.isfinite(number)
             and math.isfinite(target)

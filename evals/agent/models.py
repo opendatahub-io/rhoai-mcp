@@ -223,14 +223,13 @@ SPECS: dict[str, AgentModelSpec] = {
     )
 }
 
-#: EnMaaS profiles used when all agents are selected.
+#: EnMaaS profiles used by default and when all agents are selected.
 MATRIX_SPEC_IDS: tuple[str, ...] = (
     "enmaas-sol",
     "enmaas-opus",
     "enmaas-glm",
-    "enmaas-deepseek",
 )
-DEFAULT_SPEC_IDS: tuple[str, ...] = ("enmaas-deepseek",)
+DEFAULT_SPEC_IDS: tuple[str, ...] = MATRIX_SPEC_IDS
 
 
 def get_spec(spec_id: str) -> AgentModelSpec:

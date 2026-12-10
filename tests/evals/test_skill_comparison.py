@@ -259,6 +259,7 @@ def test_report_explains_fractional_means_in_markdown_and_json(records: list[Eva
         ("environment.eval_model", "other"),
         ("environment.eval_provider", "other"),
         ("environment.eval_model_base_url", "https://other.invalid"),
+        ("environment.eval_reasoning_effort", "low"),
         ("environment.cluster_mode", "live"),
         ("environment.mcp_use_threshold", 0.7),
         ("metric.version", "old"),

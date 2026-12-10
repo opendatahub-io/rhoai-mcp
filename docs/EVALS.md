@@ -609,13 +609,15 @@ RHOAI_EVAL_LLM_MODEL=gpt-4o uv run --group eval pytest evals/ -v -m "eval and no
 
 ## Replayable skill evaluations
 
-The skill suite runs Pydantic AI with both Navigator skills available for discovery and the real MCP server over stdio with a fresh mock cluster per attempt. Set `ENMAAS_KEY` for the default `enmaas-deepseek` agent. The independently configured judge defaults to EnMaaS DeepSeek; environment variables or `.env.eval` can override it. Commented shared settings in `.env.eval.example` leave the legacy and skill defaults intact.
+The skill suite runs Pydantic AI with both Navigator skills available for discovery and the real MCP server over stdio with a fresh mock cluster per attempt. Set `ENMAAS_KEY` for the default Sol, Opus, and GLM agents. The independently configured judge defaults to EnMaaS GLM 5.3 with `reasoning_effort=low`. Set `RHOAI_EVAL_EVAL_MODEL` to choose another judge, or `RHOAI_EVAL_EVAL_REASONING_EFFORT` to override its effort for EnMaaS or a custom OpenAI-compatible endpoint (an empty value omits the parameter). Commented shared settings in `.env.eval.example` leave the legacy and skill defaults intact.
+
+Navigator completion judging identifies the selected recommendation's capacity and the handoff value as separate evidence to compare. The independently evaluated handoff agreement check still gates the overall verdict. Metric versions distinguish scores made before and after the judge guidance changed.
 
 Pytest runs and Makefile recipes opt out of DeepEval telemetry by default, including `make eval-rescore`. Set `DEEPEVAL_TELEMETRY_OPT_OUT=NO` explicitly to enable it. Non-pytest commands run outside Make require the variable to be set separately.
 
 Pytest evaluation runs and the rescore command default DeepEval's per-attempt judge timeout to 900 seconds. Set `DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE` to another value to override it, or set `DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE` to use an explicit outer task budget. Provider timeouts may still apply. This default also applies to judged replay and legacy pytest evals.
 
-Set `RHOAI_EVAL_AGENT_MODELS=all` to select all four EnMaaS profiles, or provide a comma-separated list of profile IDs.
+The default selection and `RHOAI_EVAL_AGENT_MODELS=all` run the three EnMaaS profiles. To select other agents, including `enmaas-deepseek`, provide a comma-separated list of profile IDs.
 
 ```bash
 uv sync --group skill-eval

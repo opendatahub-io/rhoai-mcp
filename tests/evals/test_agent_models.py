@@ -22,12 +22,12 @@ def test_default_and_matrix_use_only_enmaas(monkeypatch: pytest.MonkeyPatch) -> 
         "enmaas-sol",
         "enmaas-opus",
         "enmaas-glm",
-        "enmaas-deepseek",
     ]
     assert all(spec.api_key_env == "ENMAAS_KEY" for spec in matrix)
     assert all(httpx2.URL(spec.base_url).host == "api.enmaas.devshift.net" for spec in matrix)
     assert all("temperature" not in spec.settings() for spec in matrix)
-    assert [spec.id for spec in selected_specs()] == ["enmaas-deepseek"]
+    assert [spec.id for spec in selected_specs()] == [spec.id for spec in matrix]
+    assert [spec.id for spec in selected_specs("enmaas-deepseek")] == ["enmaas-deepseek"]
 
 
 @pytest.mark.asyncio

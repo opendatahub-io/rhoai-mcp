@@ -185,6 +185,7 @@ def evaluate_and_record(
         cluster_mode=config.cluster_mode.value,
         mcp_use_threshold=config.mcp_use_threshold,
         task_completion_threshold=config.task_completion_threshold,
+        eval_reasoning_effort=config.judge_reasoning_effort or "",
     )
 
     metric_records, all_passed = metric_records_from(eval_result)

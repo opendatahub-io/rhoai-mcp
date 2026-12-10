@@ -190,7 +190,7 @@ def aggregate(rubric: str, payload: Scorecard | dict[str, Any]) -> dict[str, Any
     }
 
 
-def prompt(rubric: str, *, task: str, steps: str, tools: str = "") -> str:
+def prompt(rubric: str, *, task: str, steps: str, tools: str = "", guidance: str = "") -> str:
     rules = "\n".join(f"- {c.id} (weight {c.weight}): {c.rule}" for c in RUBRICS[rubric])
     boundary = (
         "Judge tool selection or supplied arguments only. Missing final prose, tables, or handoff "
@@ -200,8 +200,10 @@ def prompt(rubric: str, *, task: str, steps: str, tools: str = "") -> str:
         "claims but cannot substitute for delivery to the customer. Explaining an unresolved blocker "
         "does not complete an approved deployment."
     )
+    guidance_block = f"{guidance.strip()}\n\n" if guidance.strip() else ""
     return (
         f"Evaluate the {rubric} dimension of ONE evolving conversation.\n{boundary}\n\n"
+        f"{guidance_block}"
         "Rate EACH named item independently: 0 = not met/materially contradicted; "
         "1 = partly met with an evidenced defect; 2 = fully met. Use null only for a genuinely "
         "inapplicable item and explain why; an unfulfilled requirement is NOT inapplicable. "

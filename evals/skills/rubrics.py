@@ -7,7 +7,7 @@ skill document, so neither can tell you whether the *documented workflow* was
 followed — phases announced, gates respected, tables instead of raw JSON,
 handoff instead of deployment.
 
-Two design rules these rubrics follow:
+Two design rules the fidelity rubrics follow:
 
 1. **The judge must be shown the skill.** The rubric case is built with
    ``include_skill_body=True`` so the instructions the agent actually received
@@ -19,13 +19,16 @@ Two design rules these rubrics follow:
 
 Evaluation steps are deliberately phrased as *observable* behaviours rather than
 impressions, so two runs of the same judge agree more often. Bump
-``RUBRIC_VERSION`` in ``goldens.py`` whenever this wording changes: scores from
-different rubric versions are not comparable.
+``RUBRIC_VERSION`` in ``goldens.py`` when fidelity wording changes. Completion
+guidance uses ``CONVERSATION_METRIC_VERSION``; scores from different versions
+are not comparable.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+
+from evals.skills.agreement import QPS_ROUNDING_TOLERANCE
 
 if TYPE_CHECKING:
     from evals.config import EvalConfig
@@ -37,6 +40,23 @@ DEFAULT_FIDELITY_THRESHOLD = 0.8
 
 NAVIGATOR_FIDELITY_NAME = "Navigator Skill Fidelity"
 NAVIGATOR_DEPLOY_FIDELITY_NAME = "Navigator-Deploy Skill Fidelity"
+
+
+NAVIGATOR_COMPLETION_GUIDANCE = (
+    "When the scenario requires a handoff to preserve the selected recommendation's capacity, "
+    "extract and cite the selected recommendation's specification.traffic_profile.expected_qps "
+    "and the handoff's expected_qps, then compare the two numeric values. "
+    f"An absolute difference up to {QPS_ROUNDING_TOLERANCE:g} QPS is permitted rounding, "
+    "not a mismatch. "
+    "get_expected_rps.expected_rps is average demand, not the recommendation's planning capacity; "
+    "do not use it as a substitute. If workflow instructions and the scenario differ, "
+    "identify the conflict and assess completion against the scenario's stated outcome."
+)
+
+
+def completion_guidance(skill: str) -> str:
+    """Return skill-specific evidence guidance for the completion metric."""
+    return {"navigator": NAVIGATOR_COMPLETION_GUIDANCE}.get(skill, "")
 
 
 NAVIGATOR_CRITERIA = (

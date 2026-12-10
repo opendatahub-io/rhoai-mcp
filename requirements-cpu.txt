@@ -139,7 +139,7 @@ oauthlib==4.0.1
     #   -c constraints-lock.tmp
     #   requests-oauthlib
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via
     #   -c constraints-lock.tmp
     #   mcp
@@ -175,7 +175,7 @@ pydantic-core==2.50.5
     #   -c constraints-lock.tmp
     #   pydantic
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)

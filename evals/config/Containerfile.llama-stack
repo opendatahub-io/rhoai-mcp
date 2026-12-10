@@ -25,6 +25,11 @@ RUN pip install --no-cache-dir \
 RUN mkdir -p /data
 ENV SQLITE_STORE_DIR=/data
 
+# Diagnostics (RHAI-150296): print the upstream chat-completions request and
+# error body to container logs. Temporary; remove once the Gemini 400 is root-caused.
+COPY evals/config/patch-llamastack-diag.py /tmp/patch-llamastack-diag.py
+RUN python /tmp/patch-llamastack-diag.py && rm /tmp/patch-llamastack-diag.py
+
 EXPOSE 8321
 
 # The run config is mounted at /config/llama-stack-run.yaml by docker-compose.eval.yml

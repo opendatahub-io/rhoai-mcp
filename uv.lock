@@ -894,7 +894,7 @@ wheels = [
 
 [[package]]
 name = "deepeval"
-version = "4.3.6"
+version = "4.3.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -928,9 +928,9 @@ dependencies = [
     { name = "typer" },
     { name = "wheel" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/90/589e038e3d071b91502bb874927509748a3134ee2c68e8c6e68c347acf01/deepeval-4.3.6.tar.gz", hash = "sha256:8c7e0835c5a9fe81e3368e841ab1a441afb72af8996f65189972caf0c6aa4666", size = 1603616, upload-time = "2026-11-25T16:18:49.838Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/da/b59bd58e0de0cac4f5322b995082d31975b25b792b6e74bfe88725042c94/deepeval-4.3.7.tar.gz", hash = "sha256:827fb0a3b8030f3c000ca65c2a3a770aa3a0d9397d534a937589d09db33cf398", size = 1707822, upload-time = "2026-12-01T19:40:55.678Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fa/f6/8d7d6d437fb514d8a6a96323909476eeade62556de7c43afed70fa4d5454/deepeval-4.3.6-py3-none-any.whl", hash = "sha256:c73132777caac8662cbea86790d5e256008bab8900080545054deb69d3b5988b", size = 2522248, upload-time = "2026-11-25T16:18:54.883Z" },
+    { url = "https://files.pythonhosted.org/packages/58/ee/c83bb1ca1d557f49c4970eb8874996271a9588ce58c3629ea49fbf621f80/deepeval-4.3.7-py3-none-any.whl", hash = "sha256:7d06af2c3ca832ed81409c95c5276c14f8b0d98781662863479cc655684152fa", size = 2686963, upload-time = "2026-12-01T19:40:58.044Z" },
 ]
 
 [[package]]

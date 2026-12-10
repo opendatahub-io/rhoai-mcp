@@ -82,6 +82,9 @@ jobs:
       # Inference provider for Llama Stack
       INFERENCE_MODEL: ${{ inputs.inference_model || 'meta-llama/Llama-3.1-8B-Instruct' }}
       INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY || secrets.GOOGLE_API_KEY }}
+      # Diagnostic (RHAI-150296): verbose openai-client logging lands in the
+      # llama-stack container logs; remove once the Gemini 400s are fixed.
+      OPENAI_LOG: debug
 
     steps:
       - name: Acknowledge eval request

@@ -140,8 +140,49 @@ new = (
     "                                THOUGHT_SIGNATURE_STASH[tool_call_dict['id']] = _tc_extra"
 )
 assert old in src, "streaming tool_call accumulation pattern not found"
-STREAMING.write_text(src.replace(old, new, 1))
-print("patched streaming.py with signature stash and delta diagnostics")
+src = src.replace(old, new, 1)
+
+# RHAI-150296 (fix): key streamed tool-call accumulation by call id.
+# Gemini's compat layer sends index: null and complete arguments in a
+# single delta per call, so parallel tool calls in one turn all collide on
+# dict key None and their arguments get concatenated
+# ('{...}{...}' -> JSONDecodeError "Extra data" at tool execution).
+# Sub-item ids share the same keys to stay consistent.
+def sub_once(pattern: str, replacement: str, label: str) -> None:
+    global src
+    assert src.count(pattern) == 1, f"pattern not unique for {label}: {pattern[:60]!r}"
+    src = src.replace(pattern, replacement, 1)
+
+sub_once(
+    "for tool_call in chunk_choice.delta.tool_calls:\n"
+    "                            response_tool_call = chat_response_tool_calls.get(tool_call.index, None)",
+    "for tool_call in chunk_choice.delta.tool_calls:\n"
+    "                            _tc_key = tool_call.id or tool_call.index\n"
+    "                            response_tool_call = chat_response_tool_calls.get(_tc_key, None)",
+    "accumulation key computation",
+)
+sub_once(
+    "chat_response_tool_calls[tool_call.index] = response_tool_call",
+    "chat_response_tool_calls[_tc_key] = response_tool_call",
+    "accumulation store",
+)
+sub_once(
+    "tool_call_item_ids[tool_call.index] = tool_call_item_id",
+    "tool_call_item_ids[_tc_key] = tool_call_item_id",
+    "item id store",
+)
+sub_once(
+    "tool_call_item_id = tool_call_item_ids[tool_call.index]",
+    "tool_call_item_id = tool_call_item_ids[_tc_key]",
+    "item id lookup",
+)
+sub_once(
+    "for tool_call_index in sorted(chat_response_tool_calls.keys()):",
+    "for tool_call_index in sorted(chat_response_tool_calls.keys(), key=str):",
+    "sorted keys",
+)
+STREAMING.write_text(src)
+print("patched streaming.py with signature stash, delta diagnostics, and id-keyed accumulation")
 
 # --- openai_compat.py: stash definition + reattachment before the request ----
 src = COMPAT.read_text()

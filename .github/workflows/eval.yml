@@ -198,48 +198,56 @@ jobs:
             echo ---request-construction--- ; \
             grep -n -B6 -A30 "chat.completions.create" /usr/local/lib/python3.12/site-packages/llama_stack/providers/inline/agents/meta_reference/responses/openai_responses.py | head -120'
 
-      # Diagnostic (RHAI-150296): replicate llama-stack's agent inference call
-      # from inside the container (same openai client, same key) across a
-      # matrix of candidate request shapes, printing each error BODY so the
-      # 400s are attributable. Never prints the key.
-      - name: Probe agent-call shapes against Gemini
+      # Diagnostic (RHAI-150296): root-caused the agent-turn 400s to Gemini's
+      # thought-signature requirement on tool calls. This probe does a full
+      # forced tool-call round-trip per candidate model, replaying the follow-up
+      # turn with the assistant tool_calls message VERBATIM (signature kept)
+      # and STRIPPED (what llama-stack's message rebuild produces), and prints
+      # where the signature rides in the response. Never prints the key.
+      - name: Probe Gemini thought-signature round-trip
         run: |
           docker compose -f docker-compose.eval.yml exec -T llama-stack python - <<'PYEOF'
-          import itertools, json, os
+          import json, os
           import openai
           client = openai.OpenAI(
               base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
               api_key=os.environ["GEMINI_API_KEY"])
-          msg = [{"role": "user", "content": "Say OK"}]
           tool = [{"type": "function", "function": {
               "name": "send_event", "description": "send an event",
-              "parameters": {"type": "object",
-                             "properties": {"a": {"type": "string"}},
-                             "required": []}}}]
-          mods = ["", "models/", "gemini/models/"]
-          opts = [
-              {},
-              {"stream": True},
-              {"tools": tool},
-              {"tools": tool, "stream": True},
-              {"tools": tool, "stream": True, "parallel_tool_calls": False},
-              {"tools": tool, "stream": True, "stream_options": {"include_usage": True}},
-              {"tools": tool, "stream": True, "store": False},
-          ]
-          for m, o in itertools.product(mods, opts):
-              req = dict(model=m + "gemini-2.5-flash", messages=msg, **o)
-              label = json.dumps({k: v for k, v in o.items()} or {}) + f" model={req['model']!r}"
+              "parameters": {"type": "object", "properties": {"a": {"type": "string"}}, "required": []}}}]
+          for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+              msgs = [{"role": "user", "content": "Call the send_event tool now."}]
               try:
-                  r = client.chat.completions.create(**req)
-                  if o.get("stream"):
-                      n = sum(1 for _ in r)
-                      print(f"OK    {label} chunks={n}")
-                  else:
-                      print(f"OK    {label} finish={r.choices[0].finish_reason if r.choices else None}")
-              except openai.APIStatusError as e:
-                  print(f"HTTP{e.status_code} {label} body={str(e.body)[:300]}")
+                  r1 = client.chat.completions.create(
+                      model=model, messages=msgs, tools=tool,
+                      tool_choice={"type": "function", "function": {"name": "send_event"}})
               except openai.APIError as e:
-                  print(f"APIError {label} {str(e)[:200]}")
+                  print(f"[{model}] turn1 ERROR {getattr(e, 'status_code', '?')} {str(getattr(e, 'body', e))[:200]}")
+                  continue
+              m = r1.choices[0].message
+              print(f"[{model}] turn1 finish={r1.choices[0].finish_reason} "
+                    f"message_extra={json.dumps(m.model_extra)[:200] if m.model_extra else None}")
+              for t in (m.tool_calls or []):
+                  fn_extra = t.function.model_extra if hasattr(t.function, "model_extra") else None
+                  print(f"[{model}] tool_call extra fields: {json.dumps(fn_extra)[:300] if fn_extra else None}")
+              if not m.tool_calls:
+                  print(f"[{model}] no tool call returned; skipping round-trip")
+                  continue
+              tool_result = {"role": "tool", "tool_call_id": m.tool_calls[0].id, "content": "ok"}
+              for label, tc_msg in (
+                  ("verbatim", {"role": "assistant", "content": m.content or "",
+                                "tool_calls": [t.model_dump() for t in m.tool_calls]}),
+                  ("stripped", {"role": "assistant", "content": m.content or "",
+                                "tool_calls": [{"id": t.id, "type": "function",
+                                                "function": {"name": t.function.name,
+                                                             "arguments": t.function.arguments}}
+                                               for t in m.tool_calls]}),
+              ):
+                  try:
+                      r2 = client.chat.completions.create(model=model, messages=msgs + [tc_msg, tool_result])
+                      print(f"[{model}] {label}: OK finish={r2.choices[0].finish_reason}")
+                  except openai.APIStatusError as e:
+                      print(f"[{model}] {label}: HTTP{e.status_code} body={str(e.body)[:200]}")
           PYEOF
       - name: Register inference model with llama-stack
         run: |

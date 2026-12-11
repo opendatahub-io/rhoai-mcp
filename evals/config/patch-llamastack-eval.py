@@ -240,3 +240,16 @@ new = (
 assert old in src, "completion_params return pattern not found"
 COMPAT.write_text(src.replace(old, new, 1))
 print("patched openai_compat.py with signature reattachment")
+
+# --- llama_stack_api/openai_responses.py: add the store field ----------------
+# LCS's newer OpenAIResponseObject model requires `store`; llama-stack 0.4.3's
+# response objects predate the field and LCS 500s on every completed query
+# ("Field required [type=missing] ... store"). Add the field with a default.
+LSAPI = SITE / "llama_stack_api/openai_responses.py"
+src = LSAPI.read_text()
+assert "class OpenAIResponseObject(BaseModel):" in src, "OpenAIResponseObject class not found"
+pattern = "    output: Sequence[OpenAIResponseOutput]"
+assert src.count(pattern) == 1, "OpenAIResponseObject output anchor not unique"
+src = src.replace(pattern, "    store: bool | None = False\n" + pattern, 1)
+LSAPI.write_text(src)
+print("patched llama_stack_api/openai_responses.py with the store field")

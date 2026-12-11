@@ -6,7 +6,7 @@ on:
       judge_provider:
         description: "Judge LLM provider"
         required: false
-        default: "google-vertex"
+        default: "google-genai"
         type: choice
         options:
           - google-vertex
@@ -24,7 +24,7 @@ on:
       inference_model:
         description: "Inference model for Llama Stack agent"
         required: false
-        default: "meta-llama/Llama-3.1-8B-Instruct"
+        default: "models/gemini-2.5-flash"
         type: string
   issue_comment:
     types: [created]
@@ -160,121 +160,9 @@ jobs:
             exit 1
           fi
 
-      # Diagnostic (RHAI-150296): llama-stack's Gemini provider returns
-      # "OpenAI response failed: Error code: 400" on agent turns. Probe
-      # Gemini's OpenAI-compatible endpoint with both model-id forms to see
-      # which one upstream accepts. Prints status + error body only, never
-      # the key.
-      - name: Probe Gemini model-id forms
-        env:
-          GEMINI_API_KEY: ${{ secrets.INFERENCE_API_KEY || secrets.GOOGLE_API_KEY }}
-        run: |
-          python - <<'EOF'
-          import json, os, urllib.error, urllib.request
-          for model in ("gemini-2.5-flash", "models/gemini-2.5-flash"):
-              req = urllib.request.Request(
-                  "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                  data=json.dumps({"model": model,
-                                   "messages": [{"role": "user", "content": "ping"}]}).encode(),
-                  headers={"Authorization": f"Bearer {os.environ['GEMINI_API_KEY']}",
-                           "Content-Type": "application/json"})
-              try:
-                  with urllib.request.urlopen(req, timeout=30) as r:
-                      r.read()
-                      print(f"{model}: OK {r.status}")
-              except urllib.error.HTTPError as e:
-                  print(f"{model}: HTTP {e.code} {e.read()[:300]}")
-          EOF
-
-      # Diagnostic (RHAI-150296): dump the remote::gemini provider source from
-      # the llama-stack image so we can see which client library, base URL, and
-      # request parameters it uses when agent inference fails with 400.
-      - name: Dump llama-stack gemini provider source
-        run: |
-          docker compose -f docker-compose.eval.yml exec -T llama-stack sh -c '\
-            find /usr/local/lib/python3.12/site-packages/llama_stack/providers/remote -maxdepth 2 -name "*gemini*" ; \
-            sed -n "1,80p" /usr/local/lib/python3.12/site-packages/llama_stack/providers/remote/inference/gemini/gemini.py 2>/dev/null ; \
-            echo ; pip list 2>/dev/null | grep -i -E "openai|google" ; \
-            echo ---request-construction--- ; \
-            grep -n -B6 -A30 "chat.completions.create" /usr/local/lib/python3.12/site-packages/llama_stack/providers/inline/agents/meta_reference/responses/openai_responses.py | head -120'
-
-      # Diagnostic (RHAI-150296): where does Gemini's compat streaming deliver
-      # the thought_signature for a tool call? Dump every raw streamed tool-call
-      # delta (full model_dump incl. extra_content), optionally followed by a
-      # llama-stack-style assembled replay. Never prints the key.
-      - name: Probe Gemini streaming tool-call deltas
-        run: |
-          docker compose -f docker-compose.eval.yml exec -T llama-stack python - <<'PYEOF'
-          import json, os
-          import openai
-          client = openai.OpenAI(
-              base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-              api_key=os.environ["GEMINI_API_KEY"])
-          model = "gemini-2.5-flash"
-          tool = [{"type": "function", "function": {
-              "name": "send_event", "description": "send an event",
-              "parameters": {"type": "object", "properties": {"a": {"type": "string"}}, "required": []}}}]
-          tc_choice = {"type": "function", "function": {"name": "send_event"}}
-          msgs = [{"role": "user", "content": "Call the send_event tool now."}]
-
-          # Non-streaming reference: full raw tool_call dicts
-          r = client.chat.completions.create(model=model, messages=msgs, tools=tool, tool_choice=tc_choice)
-          m = r.choices[0].message
-          print(f"[{model}] nonstream tool_calls raw: {json.dumps([t.model_dump() for t in (m.tool_calls or [])])[:600]}")
-
-          # Streaming: dump every raw tool-call delta
-          stream = client.chat.completions.create(model=model, messages=msgs, tools=tool,
-                                                   tool_choice=tc_choice, stream=True)
-          deltas = []
-          finish = None
-          for ch in stream:
-              for c in (ch.choices or []):
-                  if c.finish_reason:
-                      finish = c.finish_reason
-                  for tc in (getattr(c.delta, "tool_calls", None) or []):
-                      deltas.append(tc.model_dump())
-          print(f"[{model}] stream finish={finish}")
-          print(f"[{model}] stream tool_call deltas ({len(deltas)}):")
-          for d in deltas:
-              print(f"  delta: {json.dumps(d)[:400]}")
-
-          # Replay: llama-stack-style accumulation (id/type/name on first delta,
-          # arguments concatenated across deltas, extras dropped) -> expect the
-          # 400. Then replay with every distinct extra/unknown key preserved.
-          if deltas:
-              acc = {"id": deltas[0].get("id") or "call_0", "type": deltas[0].get("type") or "function",
-                     "function": {"name": deltas[0]["function"]["name"],
-                                  "arguments": "".join(d["function"].get("arguments") or "" for d in deltas)}}
-              extras = {}
-              for d in deltas:
-                  for k, v in d.items():
-                      if k not in ("id", "type", "index", "function"):
-                          extras[k] = v
-                  for k, v in (d.get("function") or {}).items():
-                      if k not in ("name", "arguments"):
-                          extras[f"function.{k}"] = v
-              tool_result = {"role": "tool", "tool_call_id": acc["id"], "content": "ok"}
-              base_msg = {"role": "assistant", "content": m.content or "", "tool_calls": [acc]}
-              for label, merge in (
-                  ("accumulated-stripped", {}),
-                  ("accumulated-with-extras", {k.split(".", 1)[0]: v for k, v in extras.items()}),
-              ):
-                  msg = dict(base_msg)
-                  tc = dict(acc)
-                  if merge:
-                      fn = dict(tc["function"]); fn.update({k: v for k, v in merge.items() if k != "function"})
-                      tc["function"] = fn
-                      tc.update({k: v for k, v in merge.items()})
-                      msg["tool_calls"] = [tc]
-                  try:
-                      r2 = client.chat.completions.create(model=model, messages=msgs + [msg, tool_result])
-                      print(f"[{model}] {label}: OK finish={r2.choices[0].finish_reason}")
-                  except openai.APIStatusError as e:
-                      print(f"[{model}] {label}: HTTP{e.status_code} body={str(e.body)[:200]}")
-          PYEOF
       - name: Register inference model with llama-stack
         run: |
-          MODEL="${INFERENCE_MODEL:-gemini-2.5-flash}"
+          MODEL="${INFERENCE_MODEL:-models/gemini-2.5-flash}"
           echo "Registering model $MODEL with llama-stack..."
           curl -sf -X POST http://localhost:8321/v1/models \
             -H "Content-Type: application/json" \

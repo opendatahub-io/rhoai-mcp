@@ -26,9 +26,9 @@ RUN pip install --no-cache-dir \
 RUN mkdir -p /data
 ENV SQLITE_STORE_DIR=/data
 
-# RHAI-150296: preserve Gemini thought_signature on replayed tool calls
-# (llama-stack 0.4.3 drops it; every turn-2 request 400s without it) + request
-# diagnostics. Revisit when llama-stack handles natively.
+# RHAI-150296: patches for llama-stack 0.4.3 gaps that break multi-turn
+# Gemini tool use via LCS (thought signatures, parallel-call accumulation,
+# usage event details, the store field). Revisit when llama-stack is upgraded.
 COPY evals/config/patch-llamastack-eval.py /tmp/patch-llamastack-eval.py
 RUN python /tmp/patch-llamastack-eval.py && rm /tmp/patch-llamastack-eval.py
 

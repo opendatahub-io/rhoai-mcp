@@ -46,9 +46,6 @@ services:
       # prefix fails llama-stack's model-availability check at registration.
       INFERENCE_MODEL: ${INFERENCE_MODEL:-models/gemini-2.5-flash}
       GEMINI_API_KEY: ${INFERENCE_API_KEY:-}
-      # Diagnostics (RHAI-150296): log upstream request/response detail from
-      # the openai client so the Gemini 400s are diagnosable in container logs.
-      OPENAI_LOG: ${OPENAI_LOG:-info}
     ports:
       - "8321:8321"
     healthcheck:

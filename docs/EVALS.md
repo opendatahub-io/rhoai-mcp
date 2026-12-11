@@ -411,29 +411,29 @@ RHOAI_EVAL_EVAL_MODEL_BASE_URL=http://localhost:8001/v1
 
 ## CI/CD
 
-The GitHub Actions workflow (`.github/workflows/eval.yml`) runs mock-cluster evals on manual dispatch:
+The GitHub Actions workflow (`.github/workflows/eval.yml`) runs the scenario evals against the full eval service mesh on manual dispatch:
 
-- **Trigger:** `workflow_dispatch` with `agent_provider`, `agent_model`, `judge_provider`, and `judge_model` inputs
-- **Defaults:** `openai` provider, `gpt-4o-mini` for the agent, `gpt-4o` for the judge
+- **Trigger:** `workflow_dispatch` with `judge_provider`, `judge_model`, and `inference_model` inputs; or `@run_evals` on a PR (owners/members/collaborators)
+- **Stack:** the workflow builds the eval containers from source — `rhoai-mcp` and the llama-stack eval image (`evals/config/Containerfile.llama-stack`; the historically referenced `llamastack/distribution-starter:0.4.3` image does not exist on Docker Hub), mounts `evals/config/llama-stack-run.yaml`, and pulls lightspeed-stack from quay
+- **Defaults:** `google-genai` judge with `gemini-2.5-flash`, `models/gemini-2.5-flash` inference (the `models/` prefix is required — Gemini's endpoint reports model ids in that form)
 - **Required secrets:** Depends on provider selection:
+  - Google (`google-genai`): `GOOGLE_API_KEY`
   - OpenAI/vLLM/Azure: `OPENAI_API_KEY`
   - Anthropic: `ANTHROPIC_API_KEY`
-  - Google: `GOOGLE_API_KEY`
-  - Vertex AI: `VERTEX_PROJECT_ID`, `VERTEX_LOCATION`
-- **Output:** JUnit XML results, JSONL history, and markdown summary uploaded as artifacts
+  - Vertex AI (`google-vertex` / `anthropic-vertex`): `VERTEX_PROJECT_ID`, `VERTEX_LOCATION` plus ADC credentials (an API key is rejected by Vertex; keep `google-genai` unless those are configured)
+- **Output:** JUnit XML results, JSONL history, container logs on failure, and a markdown summary, all uploaded as artifacts
 
 To trigger manually from the GitHub UI or CLI:
 
 ```bash
-# Default (OpenAI)
-gh workflow run eval.yml --field agent_model=gpt-4o --field judge_model=gpt-4o
+# Defaults (google-genai judge + models/gemini-2.5-flash inference)
+gh workflow run eval.yml
 
-# Anthropic agent, OpenAI judge
+# Explicit judge and inference models
 gh workflow run eval.yml \
-  --field agent_provider=anthropic \
-  --field agent_model=claude-sonnet-4-20250514 \
-  --field judge_provider=openai \
-  --field judge_model=gpt-4o
+  --field judge_provider=google-genai \
+  --field judge_model=gemini-2.5-flash \
+  --field inference_model=models/gemini-2.5-flash
 ```
 
 ### PR Comment Trigger (`@run_evals`)
@@ -446,23 +446,17 @@ Maintainers can trigger evals directly from a pull request by commenting `@run_e
 
 1. The workflow adds an `eyes` reaction to acknowledge the comment
 2. The PR's head branch is checked out (not the default branch)
-3. Evals run using `google-genai` / `gemini-2.0-flash` for both the agent and judge LLMs
+3. Evals run against the full LCS stack with the default providers above
 4. Results are posted as a PR comment with the markdown summary table
 5. A `rocket` reaction is added on success, or `thumbsdown` on failure
 
 **Required secret:** `GOOGLE_API_KEY` (Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)).
 
-**Default configuration for `@run_evals`:**
-
-| Setting | Value |
-|---------|-------|
-| Agent provider | `google-genai` |
-| Agent model | `gemini-2.0-flash` |
-| Judge provider | `google-genai` |
-| Judge model | `gemini-2.0-flash` |
-| Cluster mode | `mock` |
-
 The `workflow_dispatch` trigger remains available for full provider/model flexibility.
+
+### llama-stack eval image patches
+
+The eval image applies `evals/config/patch-llamastack-eval.py` to the installed llama-stack 0.4.3 at build time. These patch known llama-stack 0.4.3 gaps that break multi-turn Gemini tool use through LCS (RHAI-150296): preserving Gemini `thought_signature` on replayed tool calls, keying streamed tool-call accumulation by call id (parallel calls collide on Gemini's null index), emitting well-formed usage details, and adding the `store` field to response objects required by newer Responses consumers. Revisit the patches when llama-stack is upgraded.
 
 ### CI Result Persistence
 

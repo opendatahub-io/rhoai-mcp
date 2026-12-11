@@ -179,8 +179,38 @@ sub_once(
     "for tool_call_index in sorted(chat_response_tool_calls.keys(), key=str):",
     "sorted keys",
 )
+
+# RHAI-150296 (fix): LCS (pydantic 2.13) rejects llama-stack's usage events —
+# OpenAIResponseUsage's input_tokens_details/output_tokens_details arrive as
+# null when Gemini omits the token sub-details, and LCS's model requires the
+# detail objects. Emit zero-valued details instead of None.
+sub_once(
+    "                input_tokens_details=(\n"
+    "                    OpenAIResponseUsageInputTokensDetails(cached_tokens=chunk.usage.prompt_tokens_details.cached_tokens)\n"
+    "                    if chunk.usage.prompt_tokens_details\n"
+    "                    else None\n"
+    "                ),\n"
+    "                output_tokens_details=(\n"
+    "                    OpenAIResponseUsageOutputTokensDetails(\n"
+    "                        reasoning_tokens=chunk.usage.completion_tokens_details.reasoning_tokens\n"
+    "                    )\n"
+    "                    if chunk.usage.completion_tokens_details\n"
+    "                    else None\n"
+    "                ),",
+    "                input_tokens_details=OpenAIResponseUsageInputTokensDetails(\n"
+    "                    cached_tokens=chunk.usage.prompt_tokens_details.cached_tokens\n"
+    "                    if chunk.usage.prompt_tokens_details\n"
+    "                    else 0\n"
+    "                ),\n"
+    "                output_tokens_details=OpenAIResponseUsageOutputTokensDetails(\n"
+    "                    reasoning_tokens=chunk.usage.completion_tokens_details.reasoning_tokens\n"
+    "                    if chunk.usage.completion_tokens_details\n"
+    "                    else 0\n"
+    "                ),",
+    "usage token details defaults",
+)
 STREAMING.write_text(src)
-print("patched streaming.py with signature stash, delta diagnostics, and id-keyed accumulation")
+print("patched streaming.py with signature stash, delta diagnostics, id-keyed accumulation, and usage detail defaults")
 
 # --- openai_compat.py: stash definition + reattachment before the request ----
 src = COMPAT.read_text()

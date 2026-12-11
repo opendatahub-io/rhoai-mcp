@@ -32,8 +32,14 @@ RUN python /tmp/patch-llamastack-diag.py && rm /tmp/patch-llamastack-diag.py
 
 EXPOSE 8321
 
+# Entrypoint wrapper (RHAI-150296): allows pydantic extras on the chat
+# tool-call models so Gemini thought_signature fields round-trip through the
+# streamed-message rebuild (llama-stack 0.4.3 drops them; every turn-2
+# request 400s without). Revisit when llama-stack handles natively.
+COPY evals/config/llamastack-entrypoint.py /app/llamastack-entrypoint.py
+
 # The run config is mounted at /config/llama-stack-run.yaml by docker-compose.eval.yml
-CMD ["llama", "stack", "run", "/config/llama-stack-run.yaml", "--port", "8321"]
+CMD ["python", "/app/llamastack-entrypoint.py"]
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8321/v1/health', timeout=5)"

@@ -10,6 +10,7 @@ import pathlib
 
 SITE = pathlib.Path("/usr/local/lib/python3.12/site-packages")
 MIXIN = SITE / "llama_stack/providers/utils/inference/openai_mixin.py"
+STREAMING = SITE / "llama_stack/providers/inline/agents/meta_reference/responses/streaming.py"
 
 src = MIXIN.read_text()
 old = "        resp = await self.client.chat.completions.create(**request_params)"
@@ -28,3 +29,17 @@ new = (
 assert old in src, "openai_mixin call-site pattern not found"
 MIXIN.write_text(src.replace(old, new, 1))
 print("patched openai_mixin.py with upstream request diagnostics")
+
+# Print the keys of each new streamed tool-call delta so we can see whether
+# the thought_signature rides along in the stream and survives accumulation.
+src = STREAMING.read_text()
+old = "                            tool_call_dict: dict[str, Any] = tool_call.model_dump()"
+new = (
+    old + "\n"
+    "                            print('TC-DELTA-KEYS:', sorted(tool_call_dict.keys()),"
+    " 'FN-KEYS:', sorted((tool_call_dict.get('function') or {}).keys()),"
+    " file=sys.stdout, flush=True)"
+)
+assert old in src, "streaming tool_call accumulation pattern not found"
+STREAMING.write_text(src.replace(old, new, 1))
+print("patched streaming.py with tool-call delta diagnostics")

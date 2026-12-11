@@ -32,13 +32,13 @@ print("patched openai_mixin.py with upstream request diagnostics")
 
 # Print the keys of each new streamed tool-call delta so we can see whether
 # the thought_signature rides along in the stream and survives accumulation.
+# NB: plain print() — streaming.py does not import sys.
 src = STREAMING.read_text()
 old = "                            tool_call_dict: dict[str, Any] = tool_call.model_dump()"
 new = (
     old + "\n"
     "                            print('TC-DELTA-KEYS:', sorted(tool_call_dict.keys()),"
-    " 'FN-KEYS:', sorted((tool_call_dict.get('function') or {}).keys()),"
-    " file=sys.stdout, flush=True)"
+    " 'FN-KEYS:', sorted((tool_call_dict.get('function') or {}).keys()))"
 )
 assert old in src, "streaming tool_call accumulation pattern not found"
 STREAMING.write_text(src.replace(old, new, 1))

@@ -42,8 +42,49 @@ new = (
     "            raise\n"
 )
 assert old in src, "openai_mixin call-site pattern not found"
-MIXIN.write_text(src.replace(old, new, 1))
-print("patched openai_mixin.py with upstream request diagnostics")
+src = src.replace(old, new, 1)
+
+# RHAI-150296 (diagnostic): log anomalous SSE lines. "Extra data: line 1
+# column 34 (char 33)" means the SSE decoder received a payload that is a
+# complete JSON value followed by trailing data. Regular chunks are silent;
+# anything unusual is printed with its raw bytes.
+old = "class GeminiInferenceAdapter" if False else None  # anchor below
+inject = (
+    "\n"
+    "# RHAI-150296 diagnostics: surface anomalous SSE lines\n"
+    "try:\n"
+    "    import sys as _sys\n"
+    "    from openai._stream import SSEDecoder as _SSE\n"
+    "    _orig_sse_decode = _SSE.decode\n"
+    "    def _logged_sse_decode(self, line):\n"
+    "        if line and 'chat.completion.chunk' not in line:\n"
+    "            print('SSE-ODD:', repr(line[:400]), file=_sys.stdout, flush=True)\n"
+    "        return _orig_sse_decode(self, line)\n"
+    "    _SSE.decode = _logged_sse_decode\n"
+    "    try:\n"
+    "        from openai._stream import SSEBytesDecoder as _SSEB\n"
+    "        _orig_sseb_decode = _SSEB.decode\n"
+    "        def _logged_sseb_decode(self, buffer):\n"
+    "            _r = _orig_sseb_decode(self, buffer)\n"
+    "            if buffer and b'chat.completion.chunk' not in buffer:\n"
+    "                print('SSE-BUF-ODD:', repr(buffer[:400]), file=_sys.stdout, flush=True)\n"
+    "            return _r\n"
+    "        _SSEB.decode = _logged_sseb_decode\n"
+    "    except ImportError:\n"
+    "        pass\n"
+    "except Exception as _exc:\n"
+    "    print('SSE diagnostic patch failed:', _exc)\n"
+    "\n"
+)
+anchor = "provider_data_api_key_field: str = \"gemini_api_key\""
+if anchor in src:
+    src = src.replace(anchor, inject + anchor, 1)
+else:
+    # fall back: append after the import block
+    src = src.replace("from llama_stack.providers.utils.inference.openai_mixin import OpenAIMixin",
+                      "from llama_stack.providers.utils.inference.openai_mixin import OpenAIMixin" + inject, 1)
+MIXIN.write_text(src)
+print("patched openai_mixin.py with upstream request diagnostics and SSE line logging")
 
 # --- streaming.py: stash signatures + delta-keys diagnostic ------------------
 src = STREAMING.read_text()

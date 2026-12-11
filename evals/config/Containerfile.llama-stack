@@ -8,6 +8,7 @@
 #   llama-stack 0.4.3  — version the eval stack was built for
 #   llama-stack-api    — unpinned upstream; must match llama-stack
 #   mcp 1.8.0          — newest version exposing names llama-stack 0.4.3 expects
+#   pydantic <2.12     — mcp 1.8.0 imports a pydantic._internal name removed in 2.12
 #
 # Build: docker build -f evals/config/Containerfile.llama-stack -t llama-stack-eval:0.4.3 .
 
@@ -25,21 +26,16 @@ RUN pip install --no-cache-dir \
 RUN mkdir -p /data
 ENV SQLITE_STORE_DIR=/data
 
-# Diagnostics (RHAI-150296): print the upstream chat-completions request and
-# error body to container logs. Temporary; remove once the Gemini 400 is root-caused.
-COPY evals/config/patch-llamastack-diag.py /tmp/patch-llamastack-diag.py
-RUN python /tmp/patch-llamastack-diag.py && rm /tmp/patch-llamastack-diag.py
+# RHAI-150296: preserve Gemini thought_signature on replayed tool calls
+# (llama-stack 0.4.3 drops it; every turn-2 request 400s without it) + request
+# diagnostics. Revisit when llama-stack handles natively.
+COPY evals/config/patch-llamastack-eval.py /tmp/patch-llamastack-eval.py
+RUN python /tmp/patch-llamastack-eval.py && rm /tmp/patch-llamastack-eval.py
 
 EXPOSE 8321
 
-# Entrypoint wrapper (RHAI-150296): allows pydantic extras on the chat
-# tool-call models so Gemini thought_signature fields round-trip through the
-# streamed-message rebuild (llama-stack 0.4.3 drops them; every turn-2
-# request 400s without). Revisit when llama-stack handles natively.
-COPY evals/config/llamastack-entrypoint.py /app/llamastack-entrypoint.py
-
 # The run config is mounted at /config/llama-stack-run.yaml by docker-compose.eval.yml
-CMD ["python", "/app/llamastack-entrypoint.py"]
+CMD ["llama", "stack", "run", "/config/llama-stack-run.yaml", "--port", "8321"]
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8321/v1/health', timeout=5)"

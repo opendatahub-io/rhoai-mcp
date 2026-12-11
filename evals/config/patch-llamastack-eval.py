@@ -44,31 +44,39 @@ new = (
 assert old in src, "openai_mixin call-site pattern not found"
 src = src.replace(old, new, 1)
 
-# RHAI-150296 (diagnostic): log anomalous SSE lines. "Extra data: line 1
-# column 34 (char 33)" means the SSE decoder received a payload that is a
-# complete JSON value followed by trailing data. Regular chunks are silent;
-# anything unusual is printed with its raw bytes.
-old = "class GeminiInferenceAdapter" if False else None  # anchor below
+# RHAI-150296 (diagnostic): catch the exact payload that fails json.loads in
+# the SSE stream ("Extra data: line 1 column 34"). Prepend module-level
+# wrappers around openai's SSE decoders; they log the raw payload whenever a
+# decoded event fails json.loads (except the normal [DONE] sentinel).
 inject = (
-    "\n"
-    "# RHAI-150296 diagnostics: surface anomalous SSE lines\n"
+    "# RHAI-150296 diagnostics: surface SSE payloads that fail JSON parsing\n"
     "try:\n"
+    "    import json as _json\n"
     "    import sys as _sys\n"
     "    from openai._stream import SSEDecoder as _SSE\n"
     "    _orig_sse_decode = _SSE.decode\n"
     "    def _logged_sse_decode(self, line):\n"
-    "        if line and 'chat.completion.chunk' not in line:\n"
-    "            print('SSE-ODD:', repr(line[:400]), file=_sys.stdout, flush=True)\n"
-    "        return _orig_sse_decode(self, line)\n"
+    "        _r = _orig_sse_decode(self, line)\n"
+    "        if _r is not None and _r.strip() != '[DONE]':\n"
+    "            try:\n"
+    "                _json.loads(_r)\n"
+    "            except Exception:\n"
+    "                print('SSE-BAD-JSON:', repr(_r[:400]), file=_sys.stdout, flush=True)\n"
+    "        return _r\n"
     "    _SSE.decode = _logged_sse_decode\n"
     "    try:\n"
     "        from openai._stream import SSEBytesDecoder as _SSEB\n"
     "        _orig_sseb_decode = _SSEB.decode\n"
     "        def _logged_sseb_decode(self, buffer):\n"
-    "            _r = _orig_sseb_decode(self, buffer)\n"
-    "            if buffer and b'chat.completion.chunk' not in buffer:\n"
-    "                print('SSE-BUF-ODD:', repr(buffer[:400]), file=_sys.stdout, flush=True)\n"
-    "            return _r\n"
+    "            _events = _orig_sseb_decode(self, buffer)\n"
+    "            for _ev in (_events or []):\n"
+    "                _data = getattr(_ev, 'data', None)\n"
+    "                if _data and _data.strip() != '[DONE]':\n"
+    "                    try:\n"
+    "                        _json.loads(_data)\n"
+    "                    except Exception:\n"
+    "                        print('SSE-BUF-BAD-JSON:', repr(_data[:400]), file=_sys.stdout, flush=True)\n"
+    "            return _events\n"
     "        _SSEB.decode = _logged_sseb_decode\n"
     "    except ImportError:\n"
     "        pass\n"
@@ -76,15 +84,10 @@ inject = (
     "    print('SSE diagnostic patch failed:', _exc)\n"
     "\n"
 )
-anchor = "provider_data_api_key_field: str = \"gemini_api_key\""
-if anchor in src:
-    src = src.replace(anchor, inject + anchor, 1)
-else:
-    # fall back: append after the import block
-    src = src.replace("from llama_stack.providers.utils.inference.openai_mixin import OpenAIMixin",
-                      "from llama_stack.providers.utils.inference.openai_mixin import OpenAIMixin" + inject, 1)
+assert not src.startswith("try:"), "unexpected openai_mixin.py content"
+src = inject + src
 MIXIN.write_text(src)
-print("patched openai_mixin.py with upstream request diagnostics and SSE line logging")
+print("patched openai_mixin.py with upstream request diagnostics and SSE bad-JSON traps")
 
 # --- streaming.py: stash signatures + delta-keys diagnostic ------------------
 src = STREAMING.read_text()

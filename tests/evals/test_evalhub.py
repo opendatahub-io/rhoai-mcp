@@ -109,6 +109,53 @@ def test_records_drive_evalhub_scores(invocation, monkeypatch, judged):
     callbacks.report_results.assert_not_called()
 
 
+def _job_spec(parameters):
+    return JobSpec(
+        id="job-id",
+        benchmark_id="navigator",
+        benchmark_index=1,
+        provider_id="provider-id",
+        model={"name": "claude-opus-4-6", "url": "https://api.enmaas.devshift.net"},
+        parameters=parameters,
+        callback_url="http://localhost:8080",
+        experiment_name="skills",
+    )
+
+
+def _agent_for(parameters, monkeypatch):
+    spec = _job_spec(parameters)
+    monkeypatch.setattr(
+        impl, "resolve_model_credentials", lambda: ModelCredentials(api_key="target-test-key")
+    )
+    agent, _config, _judge = impl._connections(
+        spec, impl.Parameters.model_validate(spec.parameters)
+    )
+    return agent
+
+
+@pytest.mark.parametrize("parameters", [{}, {"agent_api": "responses"}])
+def test_extra_settings_default_to_empty(parameters, monkeypatch):
+    agent = _agent_for(parameters, monkeypatch)
+    assert agent.extra_settings == {}
+
+
+def test_extra_settings_pass_through_verbatim(monkeypatch):
+    settings = {"anthropic_thinking": {"type": "adaptive"}}
+    agent = _agent_for({"agent_api": "messages", "extra_settings": settings}, monkeypatch)
+    assert agent.extra_settings == settings
+
+
+def test_anthropic_thinking_requires_messages_api(monkeypatch):
+    with pytest.raises(ValueError, match="only supported with agent_api"):
+        _agent_for(
+            {
+                "agent_api": "responses",
+                "extra_settings": {"anthropic_thinking": {"type": "adaptive"}},
+            },
+            monkeypatch,
+        )
+
+
 @pytest.mark.parametrize("failure", ["setup", "harness", "export"])
 def test_failure_retains_available_evidence(invocation, monkeypatch, failure):
     adapter, callbacks = invocation

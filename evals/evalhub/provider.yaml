@@ -36,6 +36,10 @@ parameters:
     type: string
     default: responses
     description: "Wire API for the target model: responses, chat, or messages."
+  - name: extra_settings
+    type: object
+    default: {}
+    description: "Extra pydantic-ai ModelSettings passed to the target model verbatim, e.g. {anthropic_thinking: {type: adaptive}}; anthropic_* keys require agent_api messages."
   - name: judge
     type: boolean
     default: false

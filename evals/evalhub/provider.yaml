@@ -5,9 +5,13 @@ tags: [rhoai, skills, mcp]
 runtime:
   k8s:
     image: ghcr.io/opendatahub-io/rhoai-mcp-evals-skills-evalhub:latest
+    image_pull_policy: always
     entrypoint: [python, -m, evals.evalhub]
     cpu_request: 500m
     memory_request: 1Gi
+    env:
+      - name: RHOAI_EVAL_EVAL_REASONING_EFFORT
+        value: low
   local:
     command: cd /absolute/path/to/rhoai-mcp && UV_NO_SYNC=1 .venv/bin/python -m evals.evalhub
 benchmarks:

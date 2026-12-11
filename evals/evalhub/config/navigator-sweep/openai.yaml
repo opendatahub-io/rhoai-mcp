@@ -10,7 +10,7 @@ benchmarks:
     parameters:
       agent_api: responses
       judge: true
-      judge_model: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+      judge_model: rits/zai-org/glm-5-3
     primary_score:
       metric: judged_pass_rate
 experiment:

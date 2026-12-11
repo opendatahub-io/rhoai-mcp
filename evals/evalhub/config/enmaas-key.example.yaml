@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: enmaas-key
+  namespace: evalhub-evaluations
+type: Opaque
+stringData:
+  # Replace both placeholders with the same EnMaaS API key.
+  api-key: REPLACE_WITH_ENMAAS_API_KEY
+  judge_api-key: REPLACE_WITH_ENMAAS_API_KEY
+  judge_url: https://api.enmaas.devshift.net/v1

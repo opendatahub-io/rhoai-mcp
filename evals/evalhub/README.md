@@ -93,10 +93,11 @@ anonymously, or configure a GHCR image pull secret for the EvalHub job pods.
 [GitHub Container Registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 Install the EvalHub CLI and copy the provider and job definitions to a working
-directory. Set `runtime.k8s.image` in the copy of `provider.yaml` to the
-`ghcr.io/…@sha256:…` reference from the workflow run summary. If the
-provider already sets `RHOAI_EVAL_SOURCE_REVISION` from a previous build,
-remove that override so the run records the revision baked into the image.
+directory. The provider defaults to `:latest` with an always-pull policy;
+alternatively, set `runtime.k8s.image` to the `ghcr.io/…@sha256:…` reference
+from the workflow run summary to pin a build. If the provider already sets
+`RHOAI_EVAL_SOURCE_REVISION` from a previous build, remove that override so the
+run records the revision baked into the image.
 
 ```sh
 uv tool install 'eval-hub-sdk[cli]==1.0.7'
@@ -126,12 +127,21 @@ evalhub --profile rhoai-demo providers update '<provider-id>' --file "$demo_dir/
 ### 4. Run Navigator against EnMaaS
 
 Set `enmaas_key_file` to a protected file containing the exact API key bytes
-without a trailing newline. Create the model Secret in the demo tenant.
+without a trailing newline. For a new installation, create the shared model
+and judge Secret in the demo tenant:
 
 ```sh
 oc -n evalhub-evaluations create secret generic enmaas-key \
-  --from-file=api-key="$enmaas_key_file"
+  --from-file=api-key="$enmaas_key_file" \
+  --from-file=judge_api-key="$enmaas_key_file" \
+  --from-literal=judge_url=https://api.enmaas.devshift.net/v1
 ```
+
+If `enmaas-key` already exists, add the judge fields to it instead of creating
+another Secret. Both API-key entries contain the same EnMaaS key; `judge_url`
+routes the OpenAI-compatible GLM judge separately from Anthropic Messages.
+A [Secret template](config/enmaas-key.example.yaml) shows the same fields; fill
+in a private copy rather than saving credentials in the checkout.
 
 In the copy of [`navigator-enmaas.yaml`](config/navigator-enmaas.yaml), replace
 `REPLACE_WITH_PROVIDER_ID` with the provider's returned `resource.id`. The demo
@@ -160,13 +170,22 @@ make -C evals/evalhub download JOB_IDS='<job-id>'
 
 ### Run and monitor a sweep
 
-The [Navigator sweep manifests](config/navigator-sweep) run both goldens for
-OpenAI, GLM, and DeepSeek with the same DeepSeek judge. Use the registered
-provider's `resource.id` to prepare the three job manifests in `demo_dir`.
+The [Navigator sweep manifests](config/navigator-sweep) run the model
+recommendation scenarios `navigator-happy-path` and
+`navigator-vague-requirements` for Sol, GLM, and Opus, using the mock cluster.
+They submit three EvalHub jobs, each containing two conversations. All use the
+same GLM judge, so GLM judges its own attempts. All three use the `enmaas-key`
+Secret described above. The provider
+sets the GLM judge's reasoning effort to low. The EvalHub adapter does not
+request the adaptive thinking setting used by the local Opus roster, so the
+two runs are not identical.
+
+Use the registered provider's `resource.id` to prepare the three job manifests
+in `demo_dir`.
 
 ```sh
 provider_id='<registered-provider-id>'
-for model in openai glm deepseek; do
+for model in openai glm anthropic; do
   sed "s/REPLACE_WITH_PROVIDER_ID/$provider_id/g" \
     "evals/evalhub/config/navigator-sweep/$model.yaml" > "$demo_dir/$model.yaml"
 done
@@ -180,11 +199,11 @@ or paths relative to `evals/evalhub`.
 ```sh
 export EVALHUB_PROFILE=rhoai-demo
 make -C evals/evalhub run \
-  CONFIGS="$demo_dir/openai.yaml $demo_dir/glm.yaml $demo_dir/deepseek.yaml"
+  CONFIGS="$demo_dir/openai.yaml $demo_dir/glm.yaml $demo_dir/anthropic.yaml"
 make -C evals/evalhub monitor \
-  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>' POLL_INTERVAL=30
+  JOB_IDS='<openai-job-id> <glm-job-id> <anthropic-job-id>' POLL_INTERVAL=30
 make -C evals/evalhub download \
-  JOB_IDS='<openai-job-id> <glm-job-id> <deepseek-job-id>'
+  JOB_IDS='<openai-job-id> <glm-job-id> <anthropic-job-id>'
 ```
 
 Use one manifest per job. `CONFIGS` is a space-separated list. Use `CONFIG`
@@ -192,6 +211,22 @@ for a single path that contains spaces. The monitor checks all submitted IDs
 until they reach terminal states and exits with an error if any job fails,
 is partially failed, or is cancelled. Use `evalhub eval status <job-id>
 --format json` for the full result, including benchmark scores.
+
+`run` submits the manifests sequentially and prints each job ID and manifest.
+Keep those IDs: if a later submission fails, earlier jobs remain submitted and
+should not be submitted again. The jobs may run concurrently after submission.
+
+The Makefile downloads the artifacts but does not build a comparison report.
+Each job produces a separate `skill_history.jsonl` and a directory named for
+its skill run ID. For a cross-model report, combine those histories and their
+run directories into one results root, then use `make eval-compare` with that
+history, `--artifacts-root`, and one `--run-id` for each skill run. These skill
+run IDs differ from the EvalHub job IDs and MLflow run IDs. See the
+[comparison report guide](../../docs/EVALS.md#navigator-comparison-reports).
+
+If submission fails because MLflow requires a workspace, inspect the EvalHub
+startup logs for a failed workspace-support probe. Ensure MLflow is available
+and EvalHub has successfully detected workspace support before retrying.
 
 ## Run both skill benchmarks
 

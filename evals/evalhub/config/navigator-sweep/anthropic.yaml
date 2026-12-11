@@ -1,16 +1,16 @@
-name: rhoai-navigator-enmaas-deepseek-judged
+name: rhoai-navigator-enmaas-opus-judged
 model:
-  name: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
-  url: https://api.enmaas.devshift.net/v1
+  name: claude-opus-4-6
+  url: https://api.enmaas.devshift.net
   auth:
     secret_ref: enmaas-key
 benchmarks:
   - id: navigator
     provider_id: REPLACE_WITH_PROVIDER_ID
     parameters:
-      agent_api: responses
+      agent_api: messages
       judge: true
-      judge_model: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+      judge_model: rits/zai-org/glm-5-3
     primary_score:
       metric: judged_pass_rate
 experiment:

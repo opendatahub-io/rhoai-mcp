@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: evalhub-contrib-skillevaluator
+  labels:
+    evalhub.trustyai.opendatahub.io/tenant: "true"
+    # Some dashboard versions cannot list jobs whose metrics contain booleans
+    # or strings, as emitted by SkillEvaluator. Use the EvalHub CLI for this
+    # tenant if the Evaluations page reports an error.
+    opendatahub.io/dashboard: "true"

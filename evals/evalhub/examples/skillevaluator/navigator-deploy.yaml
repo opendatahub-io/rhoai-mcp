@@ -1,0 +1,40 @@
+name: skillevaluator-navigator-deploy
+model:
+  name: unused
+  url: http://unused/v1
+benchmarks:
+  - id: skill-quality
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      skill_path: navigator-deploy
+    test_data_ref:
+      git:
+        url: https://github.com/opendatahub-io/rhoai-mcp.git
+        ref: main
+        sub_path: .claude/skills
+  - id: skill-security
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    # Report security findings without failing the threshold. Navigator-deploy has
+    # triggered a scanner parse limitation, so report incomplete scans separately
+    # without a score. The zero threshold accepts any completed finding.
+    pass_criteria:
+      threshold: 0.0
+    parameters:
+      skill_path: navigator-deploy
+      on_incomplete: report
+    test_data_ref:
+      git:
+        url: https://github.com/opendatahub-io/rhoai-mcp.git
+        ref: main
+        sub_path: .claude/skills
+  - id: skill-pii
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      skill_path: navigator-deploy
+    test_data_ref:
+      git:
+        url: https://github.com/opendatahub-io/rhoai-mcp.git
+        ref: main
+        sub_path: .claude/skills
+experiment:
+  name: rhoai-skillevaluator

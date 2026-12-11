@@ -379,9 +379,17 @@ def _score(
 
     A judge error is recorded as an error, never as a zero score, and a metric
     whose preconditions are absent is recorded ``n/a`` with the specific missing
-    precondition rather than silently skipped.
+    precondition rather than silently skipped. A metric whose scorecard fails
+    strict validation fails alone: ``ignore_errors`` keeps DeepEval evaluating
+    the sibling metric instead of raising both away.
     """
-    from deepeval.evaluate import AsyncConfig, CacheConfig, DisplayConfig, evaluate
+    from deepeval.evaluate import (
+        AsyncConfig,
+        CacheConfig,
+        DisplayConfig,
+        ErrorConfig,
+        evaluate,
+    )
 
     from evals.deepeval_helpers import (
         NothingToScoreError,
@@ -429,6 +437,10 @@ def _score(
             display_config=DisplayConfig(show_indicator=False, print_results=False),
             # Metric names are stable across versions; do not reuse old scores.
             cache_config=CacheConfig(use_cache=False, write_cache=False),
+            # A scorecard that fails strict validation must fail only its own
+            # metric. DeepEval records the error on that metric and continues,
+            # so a malformed card for one rubric cannot unmeasure its sibling.
+            error_config=ErrorConfig(ignore_errors=True),
         )
     except Exception as exc:  # noqa: BLE001 - a judge failure is an error, not a 0
         report.add("judged_metrics", "n/a", f"judge failed: {type(exc).__name__}: {exc}")

@@ -13,7 +13,7 @@ llama_stack:
   url: http://llama-stack:8321
 
 inference:
-  default_model: gemini/models/gemini-2.5-flash
+  default_model: models/gemini-2.5-flash
   default_provider: gemini
 
 user_data_collection:
@@ -22,4 +22,4 @@ user_data_collection:
 
 mcp_servers:
   - name: rhoai-mcp
-    url: http://rhoai-mcp:8000/sse
+    url: http://rhoai-mcp:8000/mcp

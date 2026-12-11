@@ -6,7 +6,7 @@ on:
       judge_provider:
         description: "Judge LLM provider"
         required: false
-        default: "google-vertex"
+        default: "google-genai"
         type: choice
         options:
           - google-vertex
@@ -24,7 +24,7 @@ on:
       inference_model:
         description: "Inference model for Llama Stack agent"
         required: false
-        default: "meta-llama/Llama-3.1-8B-Instruct"
+        default: "models/gemini-2.5-flash"
         type: string
   issue_comment:
     types: [created]
@@ -82,6 +82,9 @@ jobs:
       # Inference provider for Llama Stack
       INFERENCE_MODEL: ${{ inputs.inference_model || 'meta-llama/Llama-3.1-8B-Instruct' }}
       INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY || secrets.GOOGLE_API_KEY }}
+      # Diagnostic (RHAI-150296): verbose openai-client logging lands in the
+      # llama-stack container logs; remove once the Gemini 400s are fixed.
+      OPENAI_LOG: debug
 
     steps:
       - name: Acknowledge eval request
@@ -159,7 +162,7 @@ jobs:
 
       - name: Register inference model with llama-stack
         run: |
-          MODEL="${INFERENCE_MODEL:-gemini-2.5-flash}"
+          MODEL="${INFERENCE_MODEL:-models/gemini-2.5-flash}"
           echo "Registering model $MODEL with llama-stack..."
           curl -sf -X POST http://localhost:8321/v1/models \
             -H "Content-Type: application/json" \

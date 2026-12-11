@@ -1,7 +1,7 @@
 # Docker Compose for RHOAI MCP evaluation stack
 #
 # Services:
-#   rhoai-mcp:  MCP server with mock K8s cluster (SSE transport)
+#   rhoai-mcp:  MCP server with mock K8s cluster (streamable-http transport)
 #   llama-stack: Llama Stack inference + agent APIs
 #   lightspeed-stack: LCS REST API (routes queries through llama-stack to rhoai-mcp)
 #
@@ -18,7 +18,11 @@ services:
     environment:
       RHOAI_MCP_HOST: "0.0.0.0"
       RHOAI_MCP_PORT: "8000"
-      RHOAI_MCP_TRANSPORT: "sse"
+      # llama-stack 0.4.3's MCP tool-runtime speaks streamable-http (POSTing
+      # to the given URL); against the SSE transport every POST to /sse is a
+      # 405 and tool sessions never establish. Serve the v2 streamable-http
+      # transport at /mcp, matching the LCS mcp_servers URL.
+      RHOAI_MCP_TRANSPORT: "streamable-http"
       RHOAI_MCP_LOG_LEVEL: INFO
     ports:
       - "8000:8000"
@@ -30,23 +34,35 @@ services:
       start_period: 10s
 
   llama-stack:
-    image: ${LLAMA_STACK_IMAGE:-docker.io/llamastack/distribution-starter:0.4.3}
+    # The public llamastack/distribution-starter image does not exist on Docker
+    # Hub (RHAI-150296), so the pinned distribution is built from source.
+    build:
+      context: .
+      dockerfile: evals/config/Containerfile.llama-stack
+    volumes:
+      - ./evals/config/llama-stack-run.yaml:/config/llama-stack-run.yaml:ro,z
     environment:
-      INFERENCE_MODEL: ${INFERENCE_MODEL:-gemini-2.5-flash}
+      # Gemini's endpoint returns model ids as "models/<name>"; omitting the
+      # prefix fails llama-stack's model-availability check at registration.
+      INFERENCE_MODEL: ${INFERENCE_MODEL:-models/gemini-2.5-flash}
       GEMINI_API_KEY: ${INFERENCE_API_KEY:-}
     ports:
       - "8321:8321"
     healthcheck:
-      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8321/v1/health', timeout=5).raise_for_status()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8321/v1/health', timeout=5)"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 15s
+      start_period: 20s
 
   lightspeed-stack:
     # TODO: Pin to a specific version once a stable release tag is available
     image: ${LCS_IMAGE:-quay.io/lightspeed-core/lightspeed-stack:latest}
     command: ["-c", "/app/config/lightspeed-stack.yaml"]
+    environment:
+      # Required by lightspeed-stack: queries fail with 500 when unset.
+      # Only anonymizes OTEL traces; local eval value is fine.
+      OTEL_ANONYMIZATION_SECRET: ${OTEL_ANONYMIZATION_SECRET:-eval-local-anonymization-secret}
     volumes:
       - ./evals/config/lightspeed-stack.yaml:/app/config/lightspeed-stack.yaml:ro,z
     ports:

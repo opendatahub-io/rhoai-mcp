@@ -1,0 +1,41 @@
+# Llama Stack image for the eval compose stack.
+#
+# docker.io/llamastack/distribution-starter:0.4.3 does not exist on Docker Hub,
+# so this image reproduces the pinned llama-stack distribution used by the eval
+# suite (see docs/EVALS.md; tracked as RHAI-150296).
+#
+# Pins:
+#   llama-stack 0.4.3  — version the eval stack was built for
+#   llama-stack-api    — unpinned upstream; must match llama-stack
+#   mcp 1.8.0          — newest version exposing names llama-stack 0.4.3 expects
+#   pydantic <2.12     — mcp 1.8.0 imports a pydantic._internal name removed in 2.12
+#
+# Build: docker build -f evals/config/Containerfile.llama-stack -t llama-stack-eval:0.4.3 .
+
+FROM python:3.12-slim
+
+RUN pip install --no-cache-dir \
+    "llama-stack==0.4.3" \
+    "llama-stack-api==0.4.3" \
+    "mcp==1.8.0" \
+    "pydantic<2.12" \
+    "sqlite-vec" \
+    "numpy"
+
+# SQLite/files stores for the vector_io and files providers (llama-stack-run.yaml)
+RUN mkdir -p /data
+ENV SQLITE_STORE_DIR=/data
+
+# RHAI-150296: patches for llama-stack 0.4.3 gaps that break multi-turn
+# Gemini tool use via LCS (thought signatures, parallel-call accumulation,
+# usage event details, the store field). Revisit when llama-stack is upgraded.
+COPY evals/config/patch-llamastack-eval.py /tmp/patch-llamastack-eval.py
+RUN python /tmp/patch-llamastack-eval.py && rm /tmp/patch-llamastack-eval.py
+
+EXPOSE 8321
+
+# The run config is mounted at /config/llama-stack-run.yaml by docker-compose.eval.yml
+CMD ["llama", "stack", "run", "/config/llama-stack-run.yaml", "--port", "8321"]
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8321/v1/health', timeout=5)"

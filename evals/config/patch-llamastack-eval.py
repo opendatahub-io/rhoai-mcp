@@ -154,11 +154,9 @@ def sub_once(pattern: str, replacement: str, label: str) -> None:
     src = src.replace(pattern, replacement, 1)
 
 sub_once(
-    "for tool_call in chunk_choice.delta.tool_calls:\n"
-    "                            response_tool_call = chat_response_tool_calls.get(tool_call.index, None)",
-    "for tool_call in chunk_choice.delta.tool_calls:\n"
-    "                            _tc_key = tool_call.id or tool_call.index\n"
-    "                            response_tool_call = chat_response_tool_calls.get(_tc_key, None)",
+    "response_tool_call = chat_response_tool_calls.get(tool_call.index, None)",
+    "_tc_key = tool_call.id or tool_call.index; "
+    "response_tool_call = chat_response_tool_calls.get(_tc_key, None)",
     "accumulation key computation",
 )
 sub_once(

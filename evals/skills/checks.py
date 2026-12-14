@@ -749,6 +749,22 @@ def deployment_review_error(
     return _deployment_review(transcript, before_turn=before_turn)[1]
 
 
+def required_deployment_tools(
+    transcript: AgentTranscript | None, *, consent_given: bool, gate: int | None
+) -> set[str]:
+    """Required calls for the fixed full-flow and handoff goldens."""
+    required = {"plan_deployment"}
+    if consent_given:
+        required.update(
+            {"get_use_case_defaults", "get_expected_rps", "recommend_model", "execute_deployment"}
+        )
+        if transcript is not None and gate is not None:
+            review, _ = _deployment_review(transcript, before_turn=gate)
+            if review is not None and _plan_requires_runtime(review.plan):
+                required.add("create_serving_runtime")
+    return required
+
+
 def _check_failed_deployment_preconditions(
     transcript: AgentTranscript, report: CheckReport
 ) -> None:

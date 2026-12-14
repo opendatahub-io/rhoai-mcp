@@ -170,59 +170,67 @@ make -C evals/evalhub download JOB_IDS='<job-id>'
 
 ### Run and monitor a sweep
 
-The [Navigator sweep manifests](config/navigator-sweep) run the model
-recommendation scenarios `navigator-happy-path` and
-`navigator-vague-requirements` for Sol, GLM, and Opus, using the mock cluster.
-They submit three EvalHub jobs, each containing two conversations. All use the
-same GLM judge, so GLM judges its own attempts. All three use the `enmaas-key`
-Secret described above. The provider
-sets the GLM judge's reasoning effort to low. The Anthropic job passes the
-adaptive thinking setting from the local Opus roster through
-`extra_settings`, so the two runs match.
-
-Use the registered provider's `resource.id` to prepare the three job manifests
-in `demo_dir`.
-
-```sh
-provider_id='<registered-provider-id>'
-for model in openai glm anthropic; do
-  sed "s/REPLACE_WITH_PROVIDER_ID/$provider_id/g" \
-    "evals/evalhub/config/navigator-sweep/$model.yaml" > "$demo_dir/$model.yaml"
-done
-```
+The `run` target defaults to `SKILL=navigator`, which uses the two model
+recommendation goldens. Use `SKILL=navigator-deploy` to select approved
+deployment and withheld consent. Both mock-cluster rosters submit one job each
+for Sol, GLM and Opus. Add `INCLUDE_DEEPSEEK=1` to include DeepSeek in the
+Deployment roster. Each job uses both goldens for the selected Skill. All jobs
+use the GLM judge through the `enmaas-key` Secret described above, including
+GLM's self-judged attempts. The provider sets the judge's reasoning effort to
+low. Deployment jobs use the matching standalone profiles' sampling settings,
+including adaptive thinking for Opus. The Recommendation Opus job also
+enables adaptive thinking through `extra_settings`. [Recommendation manifests](config/navigator-sweep) ·
+[Deployment manifests](config/navigator-deploy-sweep).
 
 The Makefile uses `evalhub` and `jq` from `PATH` and the CLI's current
 connection settings. Set `EVALHUB=../../.venv/bin/evalhub` if you installed
-the CLI in the checkout's virtual environment. Supply absolute manifest paths
-or paths relative to `evals/evalhub`.
+the CLI in the checkout's virtual environment. Use the registered provider's
+`resource.id` as `PROVIDER_ID`.
 
 ```sh
 export EVALHUB_PROFILE=rhoai-demo
+provider_id='<registered-provider-id>'
+make -C evals/evalhub run PROVIDER_ID="$provider_id"
 make -C evals/evalhub run \
-  CONFIGS="$demo_dir/openai.yaml $demo_dir/glm.yaml $demo_dir/anthropic.yaml"
+  SKILL=navigator-deploy PROVIDER_ID="$provider_id"
 make -C evals/evalhub monitor \
-  JOB_IDS='<openai-job-id> <glm-job-id> <anthropic-job-id>' POLL_INTERVAL=30
+  JOB_IDS='<sol-deploy-job-id> <glm-deploy-job-id> <opus-deploy-job-id>' POLL_INTERVAL=30
 make -C evals/evalhub download \
-  JOB_IDS='<openai-job-id> <glm-job-id> <anthropic-job-id>'
+  JOB_IDS='<sol-deploy-job-id> <glm-deploy-job-id> <opus-deploy-job-id>'
 ```
 
-Use one manifest per job. `CONFIGS` is a space-separated list. Use `CONFIG`
-for a single path that contains spaces. The monitor checks all submitted IDs
-until they reach terminal states and exits with an error if any job fails,
-is partially failed, or is cancelled. Use `evalhub eval status <job-id>
---format json` for the full result, including benchmark scores.
+For explicit manifest submission, set `CONFIG=job.yaml` or
+`CONFIGS="first.yaml second.yaml"`. These paths take precedence over roster
+selection. Provide absolute paths or paths relative to `evals/evalhub`. Use
+`CONFIG` for a path containing spaces. The monitor checks every submitted ID
+until it reaches a terminal state. It exits with an error if any job fails,
+is partially failed or is cancelled. Use `evalhub eval status <job-id>
+--format json` for benchmark scores and run IDs.
 
 `run` submits the manifests sequentially and prints each job ID and manifest.
 Keep those IDs: if a later submission fails, earlier jobs remain submitted and
 should not be submitted again. The jobs may run concurrently after submission.
 
-The Makefile downloads the artifacts but does not build a comparison report.
-Each job produces a separate `skill_history.jsonl` and a directory named for
-its skill run ID. For a cross-model report, combine those histories and their
-run directories into one results root, then use `make eval-compare` with that
-history, `--artifacts-root`, and one `--run-id` for each skill run. These skill
-run IDs differ from the EvalHub job IDs and MLflow run IDs. See the
-[comparison report guide](../../docs/EVALS.md#navigator-comparison-reports).
+Use one `--download-root` per selected `<job-id>/<mlflow-run-id>` directory.
+Use available downloads from partial jobs in the same cohort and retain the
+reason for each missing run. The card marks missing cells incomplete. Save the
+Deployment card as JSON and generate Markdown from that file.
+
+```sh
+artifacts=evals/results/evalhub-artifacts
+sol="$artifacts/<sol-deploy-job-id>/<sol-mlflow-run-id>"
+glm="$artifacts/<glm-deploy-job-id>/<glm-mlflow-run-id>"
+opus="$artifacts/<opus-deploy-job-id>/<opus-mlflow-run-id>"
+make eval-compare SKILL=navigator-deploy \
+  ARGS="--download-root $sol --download-root $glm --download-root $opus --card --format json --output evals/results/deployment-evalhub.json"
+uv run --group eval python -m evals.reporting.cli render-card \
+  evals/results/deployment-evalhub.json --output evals/results/deployment-evalhub.md
+```
+
+If the sweep included DeepSeek, pass its download root and `--include-deepseek`.
+For model recommendation, use `make eval-compare` with its download roots and
+the regular comparison format. Select a single compatible cohort per report.
+[Standalone comparison and card workflow](../../docs/EVALS.md#tier-a-deployment-card).
 
 If submission fails because MLflow requires a workspace, inspect the EvalHub
 startup logs for a failed workspace-support probe. Ensure MLflow is available
@@ -316,8 +324,12 @@ single tenant.
 
 Each benchmark's download includes `skill_history.jsonl` and the
 `<skill-run-id>/<attempt-id>/` directories with `artifact.json` and
-`messages.json`. Use an attempt ID from the JSONL to replay deterministic
-checks.
+`messages.json` when the run saved attempt evidence. The downloader writes
+`evalhub_download.json` with the job, benchmark and MLflow run IDs, plus the
+Skill run ID when EvalHub returned it. The history links the Skill run to
+its attempts and scoring records. If a selected job lacks an MLflow run ID,
+the downloader retains the other available runs and reports the missing ID.
+Use an attempt ID from the JSONL to replay deterministic checks.
 
 ```sh
 make eval-rescore ARGS="--results-root <download-dir> --attempt <id>"

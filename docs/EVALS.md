@@ -621,11 +621,15 @@ The default selection and `RHOAI_EVAL_AGENT_MODELS=all` run the three EnMaaS pro
 
 ```bash
 uv sync --group skill-eval
-make eval-skills                 # all four scenarios, checks only
-make eval-skills-judge           # all four scenarios, checks and judge
+make eval-skills
+make eval-skills-judge
+make eval-skills SKILL=navigator-deploy
+make eval-skills-judge SKILL=navigator-deploy
 make eval-rescore ARGS="--attempt <attempt-id>"
 make eval-rescore ARGS="--attempt <attempt-id> --judge"
 ```
+
+The Make targets default to `SKILL=navigator` for both model recommendation scenarios. `SKILL=navigator-deploy` selects approved deployment and withheld consent. `eval-skills` runs deterministic checks. `eval-skills-judge` adds GLM judging by default, including when GLM is itself evaluated. To add DeepSeek to a Deployment run, set `RHOAI_EVAL_AGENT_MODELS=enmaas-sol,enmaas-opus,enmaas-glm,enmaas-deepseek`.
 
 Live checks-only runs still call the agent. Replay reads saved evidence and never starts an agent or MCP; checks-only replay needs no credentials or network, while judged replay calls the configured judge. Use `uv run --group skill-eval pytest evals/skills/test_navigator_deploy.py -k withheld -v -s` to select a subset. `--run <run-id>` replays a whole run.
 
@@ -668,7 +672,7 @@ Omit the workspace header when the server does not use workspaces. Headers use O
 The offline comparison command produces Markdown and JSON reports with quality, deterministic checks, token usage, tool calls, timing and per-attempt results. Select the original run IDs explicitly; repeat `--run-id` when a sweep spans multiple pytest sessions. It rejects incompatible configurations and unbalanced scenario mixes. Checks-only attempts are excluded, and the comparison fails if no judged Navigator attempts remain. Judge saved attempts and use `--scoring latest`, or generate a Navigator-only judged run:
 
 ```bash
-RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest evals/skills/test_navigator.py -v -s --reruns 0
+make eval-skills-judge
 ```
 
 ```bash
@@ -681,3 +685,20 @@ The default uses the original scoring for each attempt. Add `--scoring latest` t
 `CHECKS ONLY` means judging was skipped; it is not an overall pass. A judged pass requires a completed execution, correct routing, all mandatory checks and all three required metrics. Execution errors, failed checks, judge errors and unexercised branches are shown separately. See [judge scoring](JUDGE-SCORING.md).
 
 The production Navigator skill and planner corrections from the research branch are prerequisites for reproducing its earlier live results and need separate review: see commits `f7ce269` and `4a41e9e` and the planner changes in the preserved reference `f91a661`. The suite here evaluates the skills and server present in the checkout. The historical investigation and migration evidence remain available in that commit, including `docs/temp/deepseek-item-judge-migration.md`; they do not validate changed scripts.
+
+### Tier A Deployment card
+
+Run the judged Deployment suite and retain its Skill run ID. Capture the ID even if pytest reports model failures. Select that run when saving the card and render Markdown from the saved JSON.
+
+```sh
+make eval-skills-judge SKILL=navigator-deploy
+skill_run_id='<skill-run-id>'
+make eval-compare SKILL=navigator-deploy \
+  ARGS="--file evals/results/skill_history.jsonl --run-id $skill_run_id --card --format json --output evals/results/deployment-card.json"
+uv run --group eval python -m evals.reporting.cli render-card \
+  evals/results/deployment-card.json --output evals/results/deployment-card.md
+```
+
+Repeat `--run-id` for a sweep split across sessions. Add `--include-deepseek` to expect four model rows. For EvalHub evidence, supply the selected MLflow run directories with repeated `--download-root`. Follow the same replay and version checks when comparing one complete cohort from each harness. [EvalHub sweep and card workflow](../evals/evalhub/README.md#run-and-monitor-a-sweep).
+
+The card keeps approved deployment and withheld consent in separate cells. Deterministic goal and tool verdicts are independent of the optional judge scores. A missing cell or infrastructure failure leaves the card incomplete. Fixtures and subset runs exercise the workflow as smoke tests. Publication evidence includes mock resource verification, a compatible pinned cohort, judge calibration and review.

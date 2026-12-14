@@ -28,7 +28,7 @@ benchmarks:
     description: Approved deployment and a withheld-consent conversation requiring zero writes.
     category: skill-evaluation
     dataset_size: 2
-    metrics: [checks_pass_rate, judged_pass_rate]
+    metrics: [checks_pass_rate, judged_pass_rate, goal_pass_rate, tool_pass_rate]
     primary_score:
       metric: checks_pass_rate
 parameters:

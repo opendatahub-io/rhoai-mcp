@@ -17,6 +17,7 @@ failure can never erase the attempt from the results.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -40,6 +41,11 @@ from evals.reporting.models import (
 )
 from evals.reporting.recorder import metric_records_from, overall_passed
 from evals.skills.checks import CheckReport
+from evals.skills.deployment_outcomes import (
+    DeploymentOutcomes,
+    deployment_gate_index,
+    deployment_outcomes,
+)
 from evals.skills.goldens import RUBRIC_VERSION, Golden
 
 if TYPE_CHECKING:
@@ -54,6 +60,7 @@ if TYPE_CHECKING:
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
 CHECKS_VERSION = "v3-navigator-handoff-agreement"
+DEPLOYMENT_CHECKS_VERSION = "v3-deployment-outcomes"
 
 
 @dataclass
@@ -75,6 +82,7 @@ class AttemptOutcome:
     dry_run: bool = True
     error: str | None = None
     error_stage: str | None = None
+    deployment: DeploymentOutcomes | None = None
 
     def failure_summary(self) -> str:
         """A assertion message that names what actually went wrong."""
@@ -112,6 +120,17 @@ async def run_attempt(
     root = results_root or RESULTS_ROOT
 
     skill_sha = golden.skill_sha()
+    deployment = golden.skill == "navigator-deploy"
+    deployment_options: dict[str, Any] = {}
+    if deployment:
+        from evals.skills.checks import required_deployment_tools
+
+        deployment_options = {
+            "capture_deployment_evidence": True,
+            "required_tools": required_deployment_tools(
+                None, consent_given=golden.consent_given, gate=None
+            ),
+        }
     agent_started = time.monotonic()
     result = await run_conversation(
         spec,
@@ -123,6 +142,7 @@ async def run_attempt(
         golden_id=golden.id,
         skill=golden.skill,
         turn_timeout_s=turn_timeout_s,
+        **deployment_options,
     )
     agent_seconds = time.monotonic() - agent_started
 
@@ -142,9 +162,16 @@ async def run_attempt(
             "rubric_version": RUBRIC_VERSION,
             **spec.describe(),
             "cluster_mode": config.cluster_mode.value,
+            **({"allowed_tools": sorted(golden.allowed_tools())} if deployment else {}),
         }
     )
     artifact_path = artifact.save(root)
+    if deployment and result.deployment_evidence is not None:
+        from evals.agent.deployment_evidence import EVIDENCE_FILENAME
+
+        (artifact_path / EVIDENCE_FILENAME).write_text(
+            json.dumps(result.deployment_evidence, allow_nan=False), encoding="utf-8"
+        )
 
     # -- re-read it: the artifact is the scoring input, live too ------------- #
     return score_artifact(
@@ -268,6 +295,46 @@ def score_artifact(
     error_stage = (
         run_error_stage if run_error_stage is not None else (meta.get("error_stage") or None)
     )
+    deterministic = None
+    if golden.skill == "navigator-deploy":
+        from evals.agent.deployment_evidence import EVIDENCE_FILENAME, validate_deployment_evidence
+
+        deterministic = deployment_outcomes(
+            golden,
+            transcript,
+            report,
+            artifact.mcp_tools(),
+            allowed_tools=set(meta["allowed_tools"])
+            if "allowed_tools" in meta
+            else golden.allowed_tools(),
+            outcome=outcome,
+            error_stage=error_stage or "",
+            eligible=eligible and routing_ok,
+        )
+        evidence_path = artifact_path / EVIDENCE_FILENAME
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            evidence = None
+        except (OSError, ValueError):
+            evidence = None
+            deterministic.goal_reasons.append("Mock write evidence could not be read")
+        verdict = validate_deployment_evidence(
+            evidence if isinstance(evidence, dict) else None,
+            attempt_id=artifact.attempt_id,
+            transcript=transcript,
+            consent_given=golden.consent_given,
+            approval_turn_index=deployment_gate_index(golden, transcript)
+            if golden.consent_given
+            else None,
+            expected_storage_uri=golden.expectation.storage_uri if golden.expectation else None,
+        )
+        deterministic.evidence_level = verdict.level
+        deterministic.goal_reasons.extend(verdict.reasons)
+        if verdict.passed is False and deterministic.goal_result is not None:
+            deterministic.goal_result = False
+            if deterministic.outcome_class == "passed":
+                deterministic.outcome_class = "failed"
 
     scoring_id = uuid.uuid4().hex[:12]
     record = EvalRecord(
@@ -312,8 +379,9 @@ def score_artifact(
         skill_sha=str(meta.get("skill_sha", "")),
         scenario_sha=str(meta.get("scenario_sha", "")),
         rubric_version=RUBRIC_VERSION,
-        checks_version=CHECKS_VERSION,
+        checks_version=DEPLOYMENT_CHECKS_VERSION if deterministic else CHECKS_VERSION,
         generation_git=meta.get("generation_git", {}),
+        **(asdict(deterministic) if deterministic else {}),
     )
     recorder.write(record)
 
@@ -333,6 +401,7 @@ def score_artifact(
         dry_run=dry_run,
         error=error,
         error_stage=error_stage,
+        deployment=deterministic,
     )
     print(render_outcome(result))
     return result

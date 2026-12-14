@@ -49,7 +49,8 @@ async def test_mock_subprocess_recommends_without_cluster_or_network_access(
             socket.getaddrinfo = lambda *a, **kw: forbidden('network')
 
             from rhoai_mcp.__main__ import main
-            sys.argv = ['rhoai-mcp', *sys.argv[3:]]
+            cli_index = sys.argv.index('rhoai-mcp')
+            sys.argv = sys.argv[cli_index:]
             raise SystemExit(main())
             """
         )

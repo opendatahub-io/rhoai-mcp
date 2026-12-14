@@ -351,6 +351,12 @@ class RHOAIServer:
         # Connect to Kubernetes eagerly so /health works before any MCP session
         self.startup()
 
+        from rhoai_mcp.mock_k8s.mock_client import MockK8sClient
+
+        middleware: list[Any] = [RBACMiddleware(self)]
+        if isinstance(self._k8s_client, MockK8sClient) and self._k8s_client.write_capture:
+            middleware.append(self._k8s_client.write_capture.middleware)
+
         # Create MCP server with lifespan
         # v2: host/port are per-run arguments (passed to run()/app builders),
         # not MCPServer constructor args
@@ -363,7 +369,7 @@ class RHOAIServer:
             # Dual-point RBAC enforcement via the public middleware parameter
             # (RHAI-14627 / the ratified 1.6 design) — replaces the v1
             # request_handlers monkey-patch. No-ops when OIDC is disabled.
-            middleware=[RBACMiddleware(self)],
+            middleware=middleware,
         )
 
         # Store reference

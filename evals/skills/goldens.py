@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
 
 #: Bump when rubric wording or fidelity-visible evidence changes.
-RUBRIC_VERSION = "v2"  # Include returned plan issues/warnings in fidelity evidence.
+RUBRIC_VERSION = "v3"  # Deployment consent, prerequisite and final-result guidance.
 
 
 # --------------------------------------------------------------------------- #

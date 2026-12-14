@@ -180,6 +180,26 @@ def _record_to_mcp_tool_call(record: ToolCallRecord) -> MCPToolCall:
 #: not the agent. When truncation is unavoidable it is now labelled as ours.
 MAX_RENDERED_ARGS = 1500
 
+# Give the content-only fidelity judge the fields needed to verify the plan,
+# runtime prerequisite and final claims without including entire payloads.
+_FIDELITY_RESULT_FIELDS = {
+    "plan_deployment": (
+        "ready",
+        "issues",
+        "warnings",
+        "storage_uri",
+        "runtime_needs_creation",
+        "template_to_instantiate",
+        "suggested_deploy_params",
+        "error",
+    ),
+    "create_serving_runtime": ("success", "runtime_name", "namespace", "error"),
+    "execute_deployment": ("deployed", "name", "namespace", "status", "error"),
+    "get_inference_service": ("name", "namespace", "status", "error"),
+    "get_model_endpoint": ("name", "status", "url", "error"),
+    "test_model_endpoint": ("name", "status", "accessible", "issues", "error"),
+}
+
 
 def _render_args(arguments: dict[str, Any]) -> str:
     """Render tool arguments for a content-only rubric, truncation made explicit."""
@@ -192,11 +212,10 @@ def _render_args(arguments: dict[str, Any]) -> str:
 def _render_fidelity_call(call: ToolCallRecord) -> str:
     rendered = f"[called tool: {call.name}({_render_args(call.arguments)})"
     rendered += " -> ERROR]" if call.is_error else "]"
-    if call.name == "plan_deployment" and isinstance(call.structured_result, dict):
+    fields = _FIDELITY_RESULT_FIELDS.get(call.name)
+    if fields is not None and isinstance(call.structured_result, dict):
         evidence = {
-            key: call.structured_result[key]
-            for key in ("ready", "issues", "warnings")
-            if key in call.structured_result
+            key: call.structured_result[key] for key in fields if key in call.structured_result
         }
         rendered += (
             f"\n[internal tool result: {call.name}, call_id={call.call_id}; "

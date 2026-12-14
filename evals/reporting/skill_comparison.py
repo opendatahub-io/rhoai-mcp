@@ -1,4 +1,4 @@
-"""Offline comparisons of explicitly selected, compatible Navigator attempts."""
+"""Offline comparisons of explicitly selected, compatible Skill attempts."""
 
 from __future__ import annotations
 
@@ -16,17 +16,29 @@ from evals.reporting.formatting import format_metric_score, format_table
 from evals.reporting.models import EvalRecord
 from evals.reporting.observations import AgentObservations, read_agent_observations
 from evals.reporting.reader import record_from_dict
+from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME, NAVIGATOR_FIDELITY_NAME
 
-QUALITY_METRICS = {
-    "tool_use": "Conversation MCP Use",
-    "completion": "Conversation MCP Task Completion",
-    "fitness": "Navigator Skill Fidelity [Conversational GEval]",
+SKILL_REPORTS = {
+    "navigator": ("Navigator", NAVIGATOR_FIDELITY_NAME),
+    "navigator-deploy": ("Navigator Deploy", NAVIGATOR_DEPLOY_FIDELITY_NAME),
 }
+
+
+def _quality_metrics(skill: str) -> dict[str, str]:
+    return {
+        "tool_use": "Conversation MCP Use",
+        "completion": "Conversation MCP Task Completion",
+        "fitness": f"{SKILL_REPORTS[skill][1]} [Conversational GEval]",
+    }
+
+
+QUALITY_METRICS = _quality_metrics("navigator")
+
 REPORT_EXPLANATIONS = {
     "quality": (
         "Quality summarizes how the agent performed. Tool use is the judge's score for MCP "
         "tool choices and arguments; Completion scores the requested outcome and deliverables; "
-        "Fitness (fidelity) scores adherence to the Navigator skill. These are separate scores "
+        "Fitness (fidelity) scores adherence to the selected skill. These are separate scores "
         "from 0 to 1, averaged over available measurements, not a combined quality score. "
         "Overall, Routing and Hard checks show passed/selected or passed/measured counts. "
         "N is the number of selected conversations; [measured/selected] shows score coverage."
@@ -88,6 +100,7 @@ class ModelComparison:
     metrics: dict[str, Statistic]
     efficiency: dict[str, Statistic]
     profile: dict[str, Any] = field(default_factory=dict)
+    judged_measured: int = 0
 
 
 @dataclass
@@ -139,6 +152,12 @@ def _metric(record: EvalRecord, name: str) -> float | None:
     return value if value is not None and value <= 1 else None
 
 
+def _judged(record: EvalRecord, quality_metrics: dict[str, str]) -> bool:
+    return not record.dry_run and all(
+        _metric(record, name) is not None for name in quality_metrics.values()
+    )
+
+
 def _check(record: EvalRecord, name: str) -> bool | None:
     found = next((c for c in record.checks if c.name == name), None)
     return found.status == "pass" if found and found.status in {"pass", "fail"} else None
@@ -153,8 +172,9 @@ def _single(values: set[Any], label: str, *, allow_empty: bool = False) -> Any:
     return value
 
 
-def _configuration(records: list[EvalRecord]) -> dict[str, Any]:
+def _configuration(records: list[EvalRecord], *, require_balance: bool) -> dict[str, Any]:
     """Missing metrics are allowed; conflicting versions/cutoffs are not."""
+    judged = [r for r in records if not r.dry_run]
     result = {
         "skill": _single({r.skill for r in records}, "skill"),
         "skill_sha": _single({r.skill_sha for r in records}, "skill hash"),
@@ -162,16 +182,24 @@ def _configuration(records: list[EvalRecord]) -> dict[str, Any]:
             {r.git.commit for r in records}, "source commit / host instructions"
         ),
         "rubric_version": _single({r.rubric_version for r in records}, "rubric version"),
-        "judge_provider": _single({r.environment.eval_provider for r in records}, "judge provider"),
-        "judge_model": _single({r.environment.eval_model for r in records}, "judge model"),
+        "judge_provider": _single({r.environment.eval_provider for r in judged}, "judge provider")
+        if judged
+        else "",
+        "judge_model": _single({r.environment.eval_model for r in judged}, "judge model")
+        if judged
+        else "",
         "judge_reasoning_effort": _single(
-            {r.environment.eval_reasoning_effort for r in records},
+            {r.environment.eval_reasoning_effort for r in judged},
             "judge reasoning effort",
             allow_empty=True,
-        ),
+        )
+        if judged
+        else "",
         "judge_endpoint": _single(
-            {r.environment.eval_model_base_url for r in records}, "judge endpoint", allow_empty=True
-        ),
+            {r.environment.eval_model_base_url for r in judged}, "judge endpoint", allow_empty=True
+        )
+        if judged
+        else "",
         "cluster_mode": _single({r.environment.cluster_mode for r in records}, "cluster mode"),
         "agent_backend": _single({r.environment.agent_backend for r in records}, "agent backend"),
     }
@@ -202,6 +230,8 @@ def _configuration(records: list[EvalRecord]) -> dict[str, Any]:
             raise ValueError(f"Missing metric version/threshold for {name}")
         metric_config[name] = {"version": version, "threshold": threshold}
     result["metrics"] = metric_config
+    if not require_balance:
+        return result
     by_model: dict[str, set[str]] = defaultdict(set)
     for record in records:
         by_model[record.environment.agent_model].add(record.golden_id)
@@ -247,8 +277,13 @@ def build_skill_comparison(
     artifacts_root: Path | None = None,
     scoring: str = "original",
     concurrent: bool = False,
+    skill: str = "navigator",
+    require_balance: bool = True,
 ) -> SkillComparison:
-    """Compare judged Navigator attempts; never use current skill files."""
+    """Compare attempts for a single Skill using their recorded configuration."""
+    if skill not in SKILL_REPORTS:
+        raise ValueError(f"Unsupported Skill {skill!r}")
+    quality_metrics = _quality_metrics(skill)
     if not cohort and not run_ids:
         raise ValueError("Select skill records explicitly with --cohort or --run-id")
     if cohort and run_ids:
@@ -265,7 +300,9 @@ def build_skill_comparison(
         "outside_selection": 0,
         "last_limit": 0,
     }
-    source = [record_from_dict(r) for r in cohort["records"]] if cohort else records
+    history = [record_from_dict(r) for r in cohort["records"]] if cohort else records
+    source = [record for record in history if record.skill == skill]
+    excluded["outside_selection"] += len(history) - len(source)
     origins: dict[str, str] = {}
     initial_records: dict[str, EvalRecord] = {}
     for record in sorted(source, key=lambda r: r.timestamp):
@@ -289,11 +326,7 @@ def build_skill_comparison(
         ) or (scenario and record.golden_id != scenario):
             excluded["outside_selection"] += 1
             continue
-        if record.skill != "navigator":
-            raise ValueError(
-                "This comparison supports Navigator goldens only; deployment and LCS records must stay separate"
-            )
-        if record.dry_run:
+        if record.dry_run and skill == "navigator":
             excluded["dry_run"] += 1
             continue
         if not record.attempt_id:
@@ -358,8 +391,10 @@ def build_skill_comparison(
         excluded["last_limit"] += max(0, len(recent_group) - last_n)
         selected.extend(recent_group[-last_n:])
     if not selected:
-        raise ValueError("No original judged Navigator attempts match this selection")
-    configuration = _configuration([r for r, _ in selected])
+        if skill == "navigator":
+            raise ValueError("No original judged Navigator attempts match this selection")
+        raise ValueError(f"No {SKILL_REPORTS[skill][0]} attempts match this selection")
+    configuration = _configuration([r for r, _ in selected], require_balance=require_balance)
     configuration["scoring_selection"] = scoring
     configuration["concurrent"] = concurrent
     configuration["run_ids"] = sorted(
@@ -371,7 +406,7 @@ def build_skill_comparison(
     if frozen:
         if not frozen["source_commit"].startswith(configuration["source_commit"]):
             raise ValueError("Cohort source commit differs from its selected records")
-        if frozen["skill_sha"].get("navigator") != configuration["skill_sha"]:
+        if frozen["skill_sha"].get(skill) != configuration["skill_sha"]:
             raise ValueError("Cohort skill hash differs from its selected records")
         for golden, sha in configuration["scenario_sha"].items():
             if frozen["scenario_sha"].get(golden) != sha:
@@ -394,7 +429,7 @@ def build_skill_comparison(
         thresholds = frozen.get("thresholds", {})
         if configuration["mcp_thresholds"] != (thresholds.get("use"), thresholds.get("completion")):
             raise ValueError("Cohort MCP thresholds differ from selected records")
-        for key, name in QUALITY_METRICS.items():
+        for key, name in quality_metrics.items():
             metric = configuration["metrics"].get(name)
             expected_version = frozen.get("versions", {}).get(
                 "fidelity" if key == "fitness" else "mcp"
@@ -446,7 +481,7 @@ def build_skill_comparison(
         scoring_time = _number(record.duration_seconds)
         routing = _check(record, "routing_loaded_expected_skill")
         if routing is None and (record.skills_loaded or record.outcome == "routing_failure"):
-            routing = "navigator" in record.skills_loaded
+            routing = skill in record.skills_loaded
         known_checks = [c for c in record.checks if c.status in {"pass", "fail"}]
         rows.append(
             AttemptComparison(
@@ -515,11 +550,14 @@ def build_skill_comparison(
             }
         )
         efficiency["turns"] = _stat([row.record.turns for row in group])
+        judged = [
+            row for row in group if skill == "navigator" or _judged(row.record, quality_metrics)
+        ]
         summaries.append(
             ModelComparison(
                 model=model,
                 samples=len(group),
-                passed=sum(row.record.passed for row in group),
+                passed=sum(row.record.passed for row in judged),
                 routing_passed=sum(row.routing_ok is True for row in group),
                 routing_measured=sum(row.routing_ok is not None for row in group),
                 hard_checks_passed=sum(row.hard_checks_ok is True for row in group),
@@ -536,10 +574,11 @@ def build_skill_comparison(
                 },
                 metrics={
                     key: _stat([_metric(row.record, name) for row in group])
-                    for key, name in QUALITY_METRICS.items()
+                    for key, name in quality_metrics.items()
                 },
                 efficiency=efficiency,
                 profile=profile,
+                judged_measured=len(judged),
             )
         )
     for row in rows:
@@ -550,6 +589,9 @@ def build_skill_comparison(
 
 
 def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> str:
+    config = report.configuration
+    skill = config["skill"]
+    quality_metrics = _quality_metrics(skill)
     if fmt == "json":
         # Preserve invalid metric slots as null in JSON, as n/a in tables.
         payload = json.loads(json.dumps(asdict(report)), parse_constant=lambda _value: None)
@@ -567,10 +609,10 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
         [
             m.model,
             str(m.samples),
-            f"{m.passed}/{m.samples}",
+            f"{m.passed}/{m.judged_measured}" if m.judged_measured else "n/a",
             f"{m.routing_passed}/{m.routing_measured}",
             f"{m.hard_checks_passed}/{m.hard_checks_measured}",
-            *[value(m.metrics[k], 3) for k in QUALITY_METRICS],
+            *[value(m.metrics[k], 3) for k in quality_metrics],
         ]
         for m in report.models
     ]
@@ -620,14 +662,15 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
         r = a.record
         scores = [
             format_metric_score(next((m for m in r.metrics if m.name == name), None))
-            for name in QUALITY_METRICS.values()
+            for name in quality_metrics.values()
         ]
+        judged = _judged(r, quality_metrics)
         detail.append(
             [
                 r.environment.agent_model,
                 r.golden_id,
                 r.attempt_id,
-                "Pass" if r.passed else "Fail",
+                ("Pass" if r.passed else "Fail") if skill == "navigator" or judged else "n/a",
                 *scores,
                 str(r.turns),
                 str(a.observations.output_tokens)
@@ -637,7 +680,6 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
             ]
         )
     prefix = "## " if fmt == "markdown" else ""
-    config = report.configuration
     judge_effort = (
         f" (reasoning effort: {config['judge_reasoning_effort']})"
         if config["judge_reasoning_effort"]
@@ -645,15 +687,15 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
     )
     cutoffs = "; ".join(
         f"{key}: {metric['threshold']:.2f} ({metric['version']})"
-        for key, name in QUALITY_METRICS.items()
+        for key, name in quality_metrics.items()
         if (metric := config["metrics"].get(name))
     )
     sections = [
-        f"{prefix}Navigator model comparison",
+        f"{prefix}{SKILL_REPORTS[skill][0]} model comparison",
         "",
         f"Skill {config['skill_sha']} | source {config['source_commit']} | judge {config['judge_provider']}/{config['judge_model']}{judge_effort} | rubric {config['rubric_version']}",
         "",
-        f"{len(report.attempts)} conversations; {sum(m.passed for m in report.models)}/{len(report.attempts)} overall passes. Cutoffs: {cutoffs or 'unavailable'}.",
+        f"{len(report.attempts)} conversations; {sum(m.passed for m in report.models)}/{sum(m.judged_measured for m in report.models)} overall passes. Cutoffs: {cutoffs or 'unavailable'}.",
         "",
         *(
             [

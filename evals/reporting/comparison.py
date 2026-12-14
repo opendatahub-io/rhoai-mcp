@@ -21,6 +21,7 @@ def provider_comparison_report(
     artifacts_root: Path | None = None,
     scoring: str = "original",
     concurrent: bool = False,
+    skill: str = "navigator",
 ) -> str:
     """Compare eval scores across agent backends/models.
 
@@ -50,6 +51,7 @@ def provider_comparison_report(
                 artifacts_root=artifacts_root,
                 scoring=scoring,
                 concurrent=concurrent,
+                skill=skill,
             ),
             fmt=fmt,
         )

@@ -163,6 +163,7 @@ def main():
         parser.error("Invalid EvalHub job ID")
 
     jobs_by_tenant = {}
+    missing_runs = []
     for job_id in args.job_ids:
         response = subprocess.check_output(
             [args.evalhub, "eval", "status", job_id, "--format", "json"]
@@ -170,28 +171,55 @@ def main():
         job = json.loads(response)[0]
         if job["resource"]["id"] != job_id:
             raise ValueError(f"EvalHub returned a different ID for job {job_id}")
-        run_ids = [
-            item["mlflow_run_id"]
-            for item in (job.get("results") or {}).get("benchmarks", [])
-            if item.get("mlflow_run_id")
-        ]
-        if not run_ids:
-            raise ValueError(
-                f"EvalHub job {job_id} has no MLflow run IDs. Check its status and experiment settings."
-            )
-        if not all(isinstance(run_id, str) and id_pattern.fullmatch(run_id) for run_id in run_ids):
-            raise ValueError(f"Invalid MLflow run ID for EvalHub job {job_id}")
+        status = job.get("status") or {}
+        benchmarks = (job.get("results") or {}).get("benchmarks", [])
+        reported = {(item.get("id"), item.get("benchmark_index")) for item in benchmarks}
+        missing_benchmarks = []
+        for item in status.get("benchmarks") or []:
+            key = (item.get("id"), item.get("benchmark_index"))
+            # Some EvalHub releases omit the benchmark index in status.
+            if key not in reported and not (
+                key[0] and key[1] is None and any(existing[0] == key[0] for existing in reported)
+            ):
+                missing_benchmarks.append(item)
+        if not benchmarks and not missing_benchmarks:
+            missing_runs.append(job_id)
         tenant = job["resource"].get("tenant")
-        jobs_by_tenant.setdefault(tenant, []).append((job_id, run_ids))
+        for item in [*benchmarks, *missing_benchmarks]:
+            benchmark_id = item.get("id")
+            run_id = item.get("mlflow_run_id")
+            if not run_id:
+                missing_runs.append(f"{job_id}/{benchmark_id or 'unknown benchmark'}")
+                continue
+            if not isinstance(run_id, str) or not id_pattern.fullmatch(run_id):
+                raise ValueError(f"Invalid MLflow run ID for EvalHub job {job_id}")
+            info = item.get("additional_info") or {}
+            jobs_by_tenant.setdefault(tenant, []).append(
+                {
+                    "job_id": job_id,
+                    "job_state": status.get("state"),
+                    "benchmark_id": benchmark_id,
+                    "benchmark_index": item.get("benchmark_index"),
+                    "mlflow_run_id": run_id,
+                    "skill_run_id": info.get("skill_run_id"),
+                }
+            )
 
     if len(jobs_by_tenant) > 1 and os.environ.get("MLFLOW_WORKSPACE"):
         raise ValueError("MLFLOW_WORKSPACE can only be set for jobs from a single tenant")
 
     for tenant, jobs in jobs_by_tenant.items():
         with connect(tenant) as mlflow:
-            for job_id, run_ids in jobs:
-                for run_id in run_ids:
-                    mlflow.download(run_id, args.output.resolve() / job_id / run_id)
+            for metadata in jobs:
+                job_id, run_id = metadata["job_id"], metadata["mlflow_run_id"]
+                destination = args.output.resolve() / job_id / run_id
+                mlflow.download(run_id, destination)
+                with tempfile.TemporaryDirectory(dir=destination) as staging:
+                    index = Path(staging) / "evalhub_download.json"
+                    index.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+                    index.replace(destination / index.name)
+    if missing_runs:
+        raise ValueError("No MLflow run ID for " + ", ".join(missing_runs))
 
 
 if __name__ == "__main__":

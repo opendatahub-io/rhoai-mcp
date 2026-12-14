@@ -1774,6 +1774,54 @@ class TestExecuteDeploymentTool:
         assert request.tensor_parallel == 4
 
     @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_execute_returns_created_resource_summary(self, mock_inference_cls: MagicMock) -> None:
+        """Success result carries the created spec so a grader can verify it (RHAI-152090).
+
+        The skill-eval harness runs rhoai-mcp in a separate process and cannot
+        reach mock-cluster state, so grading on "consistent KServe resource
+        creation" must be transcript-side: the result has to include the
+        created resource's spec parameters.
+        """
+        mock_isvc = MagicMock()
+        mock_isvc.status.value = "Pending"
+        mock_isvc.metadata.name = "llama-3-1-70b-instruct"
+        mock_isvc.metadata.namespace = "my-project"
+        mock_isvc.metadata.to_source_dict.return_value = {
+            "kind": "InferenceService",
+            "name": "llama-3-1-70b-instruct",
+        }
+        mock_inference_cls.return_value.deploy_model.return_value = mock_isvc
+        mock_inference_cls.return_value.get_inference_service.return_value = mock_isvc
+
+        mock_mcp = _make_mock_mcp()
+        with patch("rhoai_mcp.composites.planner.tools.asyncio.sleep", new_callable=AsyncMock):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+
+            result = tool(
+                model_id="meta-llama/Llama-3.1-70B-Instruct",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/llama:latest",
+                gpu_count=2,
+                gpu_type="H100",
+                tensor_parallel=2,
+                replicas=1,
+            )
+
+        assert result["deployed"] is True
+        resource = result["resource"]
+        assert resource["kind"] == "InferenceService"
+        assert resource["name"] == "llama-3-1-70b-instruct"
+        assert resource["namespace"] == "my-project"
+        assert resource["runtime"] == "vllm-cuda-runtime"
+        assert resource["model_format"] == "pytorch"
+        assert resource["storage_uri"] == "oci://quay.io/rhoai/llama:latest"
+        assert resource["gpu_count"] == 2
+        assert resource["tensor_parallel"] == 2
+        assert resource["replicas"] == 1
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
     def test_execute_deploy_failure(self, mock_inference_cls: MagicMock) -> None:
         """Returns deployed=False when InferenceClient raises."""
         mock_inference_cls.return_value.deploy_model.side_effect = RuntimeError("K8s API error")

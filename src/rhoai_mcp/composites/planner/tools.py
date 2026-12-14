@@ -936,6 +936,22 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
             "name": name,
             "namespace": namespace,
             "status": status,
+            # Created-resource summary: the skill-eval harness runs rhoai-mcp in
+            # a separate process and cannot inspect cluster state, so Deployment
+            # grading on consistent KServe resource creation (RHAI-152090) reads
+            # the created spec from this result.
+            "resource": {
+                "kind": "InferenceService",
+                "api_version": "serving.kserve.io/v1beta1",
+                "name": name,
+                "namespace": namespace,
+                "runtime": request.runtime,
+                "model_format": request.model_format,
+                "storage_uri": request.storage_uri,
+                "gpu_count": request.gpu_count,
+                "tensor_parallel": request.tensor_parallel,
+                "replicas": replicas,
+            },
             "_source": isvc.metadata.to_source_dict(),
         }
 

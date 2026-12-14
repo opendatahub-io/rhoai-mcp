@@ -75,11 +75,17 @@ class TestWilsonInterval:
         assert wilson_interval(0, 5)[0] == 0.0
         assert wilson_interval(5, 5)[1] == pytest.approx(1.0)
 
+    def test_zero_total_returns_zeros(self) -> None:
+        """A valid empty denominator is (0.0, 0.0), not an error (PR #269 finding)."""
+        assert wilson_interval(0, 0) == (0.0, 0.0)
+
     def test_invalid_counts_raise(self) -> None:
         with pytest.raises(ValueError):
             wilson_interval(3, 2)
         with pytest.raises(ValueError):
             wilson_interval(-1, 5)
+        with pytest.raises(ValueError):
+            wilson_interval(1, -1)
 
 
 class TestBuildRow:

@@ -101,12 +101,14 @@ def classify_run(
 def wilson_interval(passes: int, total: int, z: float = 1.96) -> tuple[float, float]:
     """Wilson score interval for a binomial proportion.
 
-    Returns (low, high) in [0, 1]; (0.0, 0.0) when total <= 0.
+    Returns (low, high) in [0, 1]; (0.0, 0.0) when total == 0. Raises
+    ValueError for genuinely invalid counts (negative total, negative
+    passes, or passes > total).
     """
-    if total <= 0 or passes < 0 or passes > total:
-        raise ValueError(f"invalid counts: passes={passes}, total={total}")
     if total == 0:
         return (0.0, 0.0)
+    if total < 0 or passes < 0 or passes > total:
+        raise ValueError(f"invalid counts: passes={passes}, total={total}")
     p = passes / total
     denom = 1 + z * z / total
     center = (p + z * z / (2 * total)) / denom

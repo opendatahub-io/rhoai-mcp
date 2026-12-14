@@ -709,6 +709,13 @@ def _deployment_review(
         return None, "latest deployment plan failed or still has unresolved prerequisites"
 
     required = {"model", "namespace", "serving runtime", "storage", "gpus", "replicas"}
+    row_aliases = {
+        "runtime": "serving runtime",
+        "gpu": "gpus",
+        "gpu per replica": "gpus",
+        "gpus per replica": "gpus",
+        "initial replicas": "replicas",
+    }
     review = None
     for turn in transcript.turns[plan.turn_index + 1 : stop]:
         if turn.role != "assistant":
@@ -719,7 +726,7 @@ def _deployment_review(
                 if len(row) != 2:
                     continue
                 label = row[0].strip("*` ").casefold()
-                label = {"runtime": "serving runtime", "gpu": "gpus"}.get(label, label)
+                label = row_aliases.get(label, label)
                 values[label] = row[1].strip("*` ")
             if not required <= values.keys():
                 continue

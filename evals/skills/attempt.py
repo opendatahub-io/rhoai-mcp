@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
 CHECKS_VERSION = "v3-navigator-handoff-agreement"
-DEPLOYMENT_CHECKS_VERSION = "v3-deployment-outcomes"
+DEPLOYMENT_CHECKS_VERSION = "v4-deployment-review-labels"
 
 
 def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:

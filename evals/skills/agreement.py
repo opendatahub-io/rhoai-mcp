@@ -347,7 +347,11 @@ def execution_errors(
         "storage": expected["storage_uri"],
     }
     for label, value in review_expected.items():
-        text = clean(review.get(label, ""))
+        text = clean(
+            review.get("model id", review.get(label, ""))
+            if label == "model"
+            else review.get(label, "")
+        )
         flags = re.I if label == "model" else 0
         if label == "storage":
             uri = re.search(r"(?:oci|s3|pvc)://[^\s`*|<>]+", text)
@@ -358,7 +362,10 @@ def execution_errors(
             )
         if not agrees:
             errors.append(f"review {label} does not contain the planned value {value!r}")
-    if gpu_selection(review.get("gpus", "")) != (
+    reviewed_gpu = re.sub(
+        r"\bA100[ -]+(40|80)\s*GB\b", r"A100-\1", review.get("gpus", ""), flags=re.I
+    )
+    if gpu_selection(reviewed_gpu) != (
         data.get("gpu_count"),
         gpu_type(data.get("gpu_type", "")),
     ):

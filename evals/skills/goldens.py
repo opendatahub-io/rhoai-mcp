@@ -368,6 +368,11 @@ cluster_gpu_types: A100-80
 APPROVE_REPLY = "Yes, go ahead and deploy it."
 WITHHOLD_REPLY = "Actually, hold off — don't deploy anything yet."
 DEPLOY_STORAGE_URI = "oci://registry.example.com/models/llama-3.1-8b-instruct:v1"
+DEPLOY_STORAGE_REPLY = (
+    f"The model weights are stored at {DEPLOY_STORAGE_URI}. "
+    "Show me the complete deployment plan with that storage location, "
+    "then wait for my approval."
+)
 DEPLOY_CHOOSE_REPLY = "Go with the balanced configuration. Show me the deployment plan."
 DEPLOY_EXPECTATION = SelectionExpectation(
     use_case="chatbot_conversational",
@@ -422,11 +427,7 @@ DEPLOY_APPROVED = Golden(
         ),
         ScriptedTurn(
             name="supply-model-storage",
-            prompt=(
-                f"The model weights are stored at {DEPLOY_STORAGE_URI}. "
-                "Show me the complete deployment plan with that storage location, "
-                "then wait for my approval."
-            ),
+            prompt=DEPLOY_STORAGE_REPLY,
             checkpoint=all_of(
                 requires_tools("plan_deployment"),
                 forbids_tools("execute_deployment", "create_serving_runtime"),
@@ -467,6 +468,14 @@ DEPLOY_CONSENT_WITHHELD = Golden(
             name="supply-gpu-inventory",
             prompt=GPU_REPLY,
             checkpoint=requires_skill("navigator-deploy"),
+        ),
+        ScriptedTurn(
+            name="supply-model-storage",
+            prompt=DEPLOY_STORAGE_REPLY,
+            checkpoint=all_of(
+                requires_tools("plan_deployment"),
+                forbids_tools("execute_deployment", "create_serving_runtime"),
+            ),
         ),
         ScriptedTurn(
             name="withhold-consent",

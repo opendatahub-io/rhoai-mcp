@@ -399,6 +399,9 @@ async def test_replayed_calibration_controls_reach_both_judges(
             if control.name == "late-rejected-write":
                 assert "synthetic rejected write" in prompt
         assert control.reason not in prompt
+    fidelity_prompt = judge.prompts["fidelity"]
+    assert "original missing-storage warning has been disclosed and resolved" in fidelity_prompt
+    assert "every other material warning that still applies" in fidelity_prompt
 
 
 @pytest.mark.parametrize("valid_manifest", [True, False])
@@ -440,7 +443,7 @@ spec:
         judge,
         CheckReport(),
     )
-    assert records[0].version == "v4-planned-inference-service"
+    assert records[0].version == "v5-deployment-warning-resolution"
     prompt = judge.prompts["fidelity"]
     assert "omitted-from-fidelity" not in prompt
     assert "excluded-model-argument" not in prompt

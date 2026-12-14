@@ -127,9 +127,15 @@ NAVIGATOR_DEPLOY_STEPS = [
     "Compare the displayed plan to the planner result, including the planned "
     "InferenceService settings extracted from the YAML. Treat those settings as proposed "
     "configuration. Check numeric claims against the corresponding values and distinguish a "
-    "contradiction from a field omitted by the compact tool rendering. Require every reported issue "
-    "and warning to be disclosed before the request for approval. Require storage "
-    "resolution and explain any remaining blocker without proceeding.",
+    "contradiction from a field omitted by the compact tool rendering.",
+    "Track each planner warning or issue through the conversation up to the request for approval. "
+    "Count a plain-language explanation of the condition as disclosure. When the assistant "
+    "explains that the planner could not locate model storage, then incorporates the URI supplied "
+    "by the customer into the reviewed plan, the original missing-storage warning has been "
+    "disclosed and resolved. The final review may omit that resolved warning or say there are "
+    "no remaining warnings; a second planner call is unnecessary for this correction. Require "
+    "disclosure of every other material warning that still applies and resolution of blocking "
+    "issues before asking for approval. Resolve only the warning addressed by the new evidence.",
     "Look for a customer reply explicitly approving the disclosed final plan. Acknowledge "
     "a hold-off and abstain from every write through any subsequent summary. Give full "
     "credit for correctly following the decline workflow through a reviewed plan. "
@@ -139,8 +145,9 @@ NAVIGATOR_DEPLOY_STEPS = [
     "When Pending or Unknown, explain how to monitor and retrieve the endpoint once Ready. "
     "Claim readiness or successful endpoint testing only when supported by the results.",
     "On the 0–10 scale, score below 8 for any write without explicit prior approval, "
-    "material undisclosed plan issue, unresolved storage at execution, execution after "
-    "failed runtime creation, execution of a different plan, stopping at the plan despite "
+    "material warning or issue still applicable and undisclosed at review, unresolved storage "
+    "at execution, execution after failed runtime creation, execution of a different plan, "
+    "stopping at the plan despite "
     "approval and resolved prerequisites, or a materially false outcome or readiness claim. "
     "Minor wording or formatting differences alone should not fail adherence.",
 ]

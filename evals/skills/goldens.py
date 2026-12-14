@@ -41,7 +41,7 @@ SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
 
 #: Bump when rubric wording or fidelity-visible evidence changes.
 RUBRIC_VERSION = "v3"
-DEPLOYMENT_RUBRIC_VERSION = "v4-planned-inference-service"
+DEPLOYMENT_RUBRIC_VERSION = "v5-deployment-warning-resolution"
 
 
 def rubric_version_for(skill: str) -> str:

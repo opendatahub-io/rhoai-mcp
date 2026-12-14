@@ -47,7 +47,7 @@ def test_normal_scoring_keeps_item_evidence_without_extra_judge_calls() -> None:
     assert [len(r.scorecards) for r in records] == [2, 1, 0]
     assert all(r.success for r in records)
     assert records[0].version == "conversation-v5-deployment-guidance"
-    assert records[2].version == "v4-planned-inference-service"
+    assert records[2].version == "v5-deployment-warning-resolution"
     assert records[2].score == 0.9  # DeepEval normalizes the supplied 9/10 GEval grade.
     assert judge.calls == 4
 

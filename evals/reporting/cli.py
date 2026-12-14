@@ -221,6 +221,7 @@ def main(argv: list[str] | None = None) -> None:
                     cohort=load_cohort(args.cohort) if args.cohort else None,
                     require_balance=False,
                     include_checks_only=True,
+                    input_paths=inputs,
                     **comparison_options,
                 )
                 build_card, render_card = (

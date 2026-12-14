@@ -77,7 +77,7 @@ class EvalRedactor:
             return value if cleaned == parsed else json.dumps(cleaned, ensure_ascii=False)
         # Provider errors often prefix a structured response with an error type.
         start = value.find("{")
-        if start > 0:
+        if start >= 0:
             try:
                 payload, end = json.JSONDecoder().raw_decode(value, start)
             except ValueError:

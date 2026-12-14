@@ -85,6 +85,7 @@ class AttemptComparison:
     agent_seconds: float | None
     scoring_seconds: float | None
     total_seconds: float | None
+    judged_eligible: bool
 
 
 @dataclass
@@ -280,6 +281,7 @@ def build_skill_comparison(
     skill: str = "navigator",
     require_balance: bool = True,
     include_checks_only: bool = False,
+    input_paths: set[Path] | None = None,
 ) -> SkillComparison:
     """Compare attempts for a single Skill using their recorded configuration."""
     if skill not in SKILL_REPORTS:
@@ -332,7 +334,7 @@ def build_skill_comparison(
             continue
         if not record.attempt_id:
             raise ValueError("Skill comparisons require original attempt identities")
-        obs = read_agent_observations(record, artifacts_root)
+        obs = read_agent_observations(record, artifacts_root, input_paths=input_paths)
         origin = obs.artifact_run_id or path_run or origins[record.attempt_id]
         if scoring == "latest":
             known_runs.add(origin)
@@ -496,6 +498,8 @@ def build_skill_comparison(
                 agent_time + scoring_time
                 if agent_time is not None and scoring_time is not None
                 else None,
+                (skill == "navigator" and not include_checks_only)
+                or _judged(record, quality_metrics),
             )
         )
     groups: dict[str, list[AttemptComparison]] = defaultdict(list)
@@ -552,12 +556,7 @@ def build_skill_comparison(
             }
         )
         efficiency["turns"] = _stat([row.record.turns for row in group])
-        judged = [
-            row
-            for row in group
-            if (skill == "navigator" and not include_checks_only)
-            or _judged(row.record, quality_metrics)
-        ]
+        judged = [row for row in group if row.judged_eligible]
         summaries.append(
             ModelComparison(
                 model=model,
@@ -669,7 +668,7 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
             format_metric_score(next((m for m in r.metrics if m.name == name), None))
             for name in quality_metrics.values()
         ]
-        has_status = not r.dry_run and (skill == "navigator" or _judged(r, quality_metrics))
+        has_status = not r.dry_run and a.judged_eligible
         detail.append(
             [
                 r.environment.agent_model,

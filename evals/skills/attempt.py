@@ -68,6 +68,9 @@ DEPLOYMENT_CHECKS_VERSION = "v6-independent-write-verdict"
 def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:
     messages = json.loads(artifact.messages_json)
     redactor.collect(messages)
+    for key in ("base_url", "extra_settings"):
+        if key in artifact.metadata:
+            redactor.collect(artifact.metadata[key])
     cleaned = redactor.sanitize(messages)
     if cleaned != messages:
         artifact.messages_json = json.dumps(cleaned, ensure_ascii=False).encode()
@@ -77,7 +80,6 @@ def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:
         artifact.metadata["error"] = redactor.text(error)
     for key in ("base_url", "extra_settings"):
         if key in artifact.metadata:
-            redactor.collect(artifact.metadata[key])
             artifact.metadata[key] = redactor.sanitize(artifact.metadata[key])
 
 

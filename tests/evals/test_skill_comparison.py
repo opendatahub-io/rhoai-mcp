@@ -222,6 +222,52 @@ def test_downloaded_replay_files_are_protected_in_duplicate_roots(tmp_path, caps
     assert destination.read_bytes() == before
 
 
+@pytest.mark.parametrize("skill", ["navigator", "navigator-deploy"])
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("filename", ["artifact.json", "messages.json", "deployment_evidence.json"])
+def test_standalone_card_protects_replay_files(tmp_path, capsys, skill, portable, filename):
+    row = (
+        record("enmaas-opus", "navigator-happy-path")
+        if skill == "navigator"
+        else deployment_records()[0]
+    )
+    root = tmp_path / "artifacts"
+    replay = artifact(root, row)
+    (replay / "deployment_evidence.json").write_text("{}")
+    if portable:
+        row.artifact_path = f"/old/location/{row.run_id}/{row.attempt_id}"
+    history = tmp_path / "history.jsonl"
+    history.write_text(json.dumps(asdict(row)))
+    args = ["compare", "--skill", skill, "--file", str(history), "--run-id", row.run_id, "--card"]
+    if portable:
+        args += ["--artifacts-root", str(root)]
+    destination = replay / filename
+    before = destination.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--output", str(destination)])
+    assert error.value.code == 2
+    assert "Output must not overwrite comparison inputs" in capsys.readouterr().err
+    assert destination.read_bytes() == before
+    output = tmp_path / "report.md"
+    main([*args, "--output", str(output)])
+    assert output.is_file()
+
+
+def test_checks_only_comparison_detail_matches_judged_aggregate():
+    row = record("enmaas-opus", "navigator-happy-path")
+    row.metrics.pop()
+    report = build_skill_comparison([row], run_ids=[row.run_id], include_checks_only=True)
+    assert report.models[0].judged_measured == 0
+    detail = render_skill_comparison(report, "markdown").split("### Per attempt", 1)[1]
+    detail_row = next(line for line in detail.splitlines() if row.attempt_id in line)
+    assert detail_row.split("|")[4].strip() == "n/a"
+    legacy = build_skill_comparison([row], run_ids=[row.run_id])
+    assert legacy.models[0].judged_measured == 1
+    legacy_detail = render_skill_comparison(legacy, "markdown").split("### Per attempt", 1)[1]
+    legacy_row = next(line for line in legacy_detail.splitlines() if row.attempt_id in line)
+    assert legacy_row.split("|")[4].strip() == "Pass"
+
+
 def test_recommendation_card_preserves_failures_missing_scores_and_cells(tmp_path: Path) -> None:
     scenarios = ("navigator-happy-path", "navigator-vague-requirements")
     rows = [

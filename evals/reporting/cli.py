@@ -6,6 +6,7 @@ Provides summary, compare, and trend subcommands for viewing eval results.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from evals.reporting.comparison import provider_comparison_report
@@ -104,12 +105,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     compare_parser.add_argument("--output", type=Path, help="Write the comparison to this path")
     compare_parser.add_argument(
-        "--card", action="store_true", help="Build the Tier A Deployment card"
+        "--card", action="store_true", help="Build the selected Skill's evaluation card"
     )
     compare_parser.add_argument(
         "--include-deepseek",
         action="store_true",
-        help="Expect a DeepSeek row in the Deployment card",
+        help="Expect a DeepSeek row in the evaluation card",
     )
     _add_common_args(compare_parser, json_output=True)
 
@@ -141,11 +142,23 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "render-card":
         from evals.reporting.deployment_card import DeploymentCard, render_deployment_card
+        from evals.reporting.recommendation_card import (
+            RecommendationCard,
+            render_recommendation_card,
+        )
 
         try:
-            output = render_deployment_card(
-                DeploymentCard.model_validate_json(args.card.read_bytes())
-            )
+            payload = args.card.read_bytes()
+            data = json.loads(payload)
+            if not isinstance(data, dict):
+                raise ValueError("Card JSON must be an object")
+            skill = data.get("skill")
+            if skill == "navigator-deploy":
+                output = render_deployment_card(DeploymentCard.model_validate_json(payload))
+            elif skill == "navigator":
+                output = render_recommendation_card(RecommendationCard.model_validate_json(payload))
+            else:
+                raise ValueError(f"Unsupported card skill: {skill!r}")
             if args.output:
                 _write_output(args.output, output, [args.card])
             else:
@@ -186,27 +199,33 @@ def main(argv: list[str] | None = None) -> None:
                     build_deployment_card,
                     render_deployment_card,
                 )
+                from evals.reporting.recommendation_card import (
+                    build_recommendation_card,
+                    render_recommendation_card,
+                )
                 from evals.reporting.skill_comparison import build_skill_comparison, load_cohort
 
-                if args.skill != "navigator-deploy" or args.scenario:
-                    raise ValueError(
-                        "The Deployment card requires --skill navigator-deploy and both scenarios"
-                    )
+                if args.scenario:
+                    raise ValueError("A Skill card requires both scenarios")
                 report = build_skill_comparison(
                     records,
                     cohort=load_cohort(args.cohort) if args.cohort else None,
                     require_balance=False,
+                    include_checks_only=True,
                     **comparison_options,
                 )
-                card = build_deployment_card(
+                build_card, render_card = (
+                    (build_deployment_card, render_deployment_card)
+                    if args.skill == "navigator-deploy"
+                    else (build_recommendation_card, render_recommendation_card)
+                )
+                card = build_card(
                     report,
                     harness="evalhub" if args.download_root else "standalone",
                     include_deepseek=args.include_deepseek,
                 )
                 output = (
-                    card.model_dump_json(indent=2)
-                    if args.format == "json"
-                    else render_deployment_card(card)
+                    card.model_dump_json(indent=2) if args.format == "json" else render_card(card)
                 )
             else:
                 output = provider_comparison_report(

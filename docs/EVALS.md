@@ -669,7 +669,7 @@ RHOAI_EVAL_AGENT_MODELS=enmaas-glm uv run --group skill-eval --group trace pytes
 
 Omit the workspace header when the server does not use workspaces. Headers use OTLP's comma-separated, URL-encoded format. Remove the endpoint variable to disable tracing.
 
-### Navigator comparison reports
+### Skill comparison reports
 
 The offline comparison command produces Markdown and JSON reports with quality, deterministic checks, token usage, tool calls, timing and per-attempt results. Select the original run IDs explicitly; repeat `--run-id` when a sweep spans multiple pytest sessions. It rejects incompatible configurations and unbalanced scenario mixes. Checks-only attempts are excluded, and the comparison fails if no judged Navigator attempts remain. Judge saved attempts and use `--scoring latest`, or generate a Navigator-only judged run:
 
@@ -683,6 +683,26 @@ make eval-compare ARGS="--file evals/results/skill_history.jsonl --run-id <run-i
 ```
 
 The default uses the original scoring for each attempt. Add `--scoring latest` to select its most recent scoring without counting replays as new conversations. The agent duration comes from the original execution record or saved artifact. Use `--artifacts-root evals/results` to find artifacts moved from another checkout. Add `--concurrent` when attempts overlapped; their timings are descriptive, not a controlled latency comparison. Missing measurements remain `n/a`. Reports and histories in `evals/results` are gitignored.
+
+For Deployment, use the same comparison template with `SKILL=navigator-deploy`
+and save it as `deployment-comparison.md`. Select the Deployment run IDs and
+set `--format markdown` explicitly. Generate the separate Deployment card as
+well; it contains scenario-specific goal, tool and creation evidence. The
+EvalHub `report` target generates a Markdown comparison and JSON/Markdown card
+for each Skill. For a standalone Recommendation card, use `SKILL=navigator`
+with `--card --format json` and render the JSON with `render-card`. A balanced
+comparison may fail for an incomplete cohort even when a card can represent its gaps.
+
+```sh
+make eval-compare SKILL=navigator \
+  ARGS="--file evals/results/skill_history.jsonl --run-id <run-id> --card --include-deepseek --format json --output evals/results/navigator-card.json"
+uv run --group eval python -m evals.reporting.cli render-card \
+  evals/results/navigator-card.json --output evals/results/navigator-card.md
+```
+
+Use `--include-deepseek` when that model belongs to the expected roster; repeat
+`--run-id` for additional runs in the same cohort. Recommendation cards retain
+checks-only attempts and report unavailable judged scores as such.
 
 `CHECKS ONLY` means judging was skipped; it is not an overall pass. A judged pass requires a completed execution, correct routing, all mandatory checks and all three required metrics. Execution errors, failed checks, judge errors and unexercised branches are shown separately. See [judge scoring](JUDGE-SCORING.md).
 

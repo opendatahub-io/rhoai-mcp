@@ -93,7 +93,7 @@ anonymously, or configure a GHCR image pull secret for the EvalHub job pods.
 [GitHub Container Registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 Install the EvalHub CLI and copy the provider and job definitions to a working
-directory. The provider defaults to `:latest` with an always-pull policy;
+directory. The provider specifies an image with an always-pull policy;
 alternatively, set `runtime.k8s.image` to the `ghcr.io/…@sha256:…` reference
 from the workflow run summary to pin a build. If the provider already sets
 `RHOAI_EVAL_SOURCE_REVISION` from a previous build, remove that override so the
@@ -173,8 +173,8 @@ make -C evals/evalhub download JOB_IDS='<job-id>'
 The `run` target defaults to `SKILL=navigator`, which uses the two model
 recommendation goldens. Use `SKILL=navigator-deploy` to select approved
 deployment and withheld consent. Both mock-cluster rosters submit one job each
-for Sol, GLM and Opus. Add `INCLUDE_DEEPSEEK=1` to include DeepSeek in the
-Deployment roster. Each job uses both goldens for the selected Skill. All jobs
+for Sol, GLM and Opus. Add `INCLUDE_DEEPSEEK=1` to include DeepSeek in either
+roster. Each job uses both goldens for the selected Skill. All jobs
 use the GLM judge through the `enmaas-key` Secret described above, including
 GLM's self-judged attempts. The provider sets the judge's reasoning effort to
 low. Deployment jobs use the matching standalone profiles' sampling settings,
@@ -213,8 +213,9 @@ should not be submitted again. The jobs may run concurrently after submission.
 
 Use one `--download-root` per selected `<job-id>/<mlflow-run-id>` directory.
 Use available downloads from partial jobs in the same cohort and retain the
-reason for each missing run. The card marks missing cells incomplete. Save the
-Deployment card as JSON and generate Markdown from that file.
+reason for each missing run. The card marks missing cells incomplete. Generate
+the same Markdown comparison for each Skill; also save each Skill's card as
+JSON and generate Markdown from that file.
 
 ```sh
 artifacts=evals/results/evalhub-artifacts
@@ -222,15 +223,35 @@ sol="$artifacts/<sol-deploy-job-id>/<sol-mlflow-run-id>"
 glm="$artifacts/<glm-deploy-job-id>/<glm-mlflow-run-id>"
 opus="$artifacts/<opus-deploy-job-id>/<opus-mlflow-run-id>"
 make eval-compare SKILL=navigator-deploy \
+  ARGS="--download-root $sol --download-root $glm --download-root $opus --format markdown --output evals/results/deployment-comparison.md"
+make eval-compare SKILL=navigator-deploy \
   ARGS="--download-root $sol --download-root $glm --download-root $opus --card --format json --output evals/results/deployment-evalhub.json"
 uv run --group eval python -m evals.reporting.cli render-card \
   evals/results/deployment-evalhub.json --output evals/results/deployment-evalhub.md
 ```
 
-If the sweep included DeepSeek, pass its download root and `--include-deepseek`.
-For model recommendation, use `make eval-compare` with its download roots and
-the regular comparison format. Select a single compatible cohort per report.
+If the sweep included DeepSeek, pass its download root to both commands and
+`--include-deepseek` to the card command. For model recommendation, use
+`make eval-compare` with its download roots and `--format markdown`. Select a
+single compatible cohort per report. The comparison requires balanced data;
+the Deployment card can represent missing cells.
 [Standalone comparison and card workflow](../../docs/EVALS.md#tier-a-deployment-card).
+
+Alternatively, use the EvalHub Makefile to generate the reports. Give it
+absolute download paths, one per job, and an absolute output directory:
+
+```sh
+make -C evals/evalhub report SKILL=navigator-deploy INCLUDE_DEEPSEEK=1 CONCURRENT=1 \
+  REPORT_DIR=/absolute/path/to/report \
+  REPORT_ARGS="--download-root /absolute/path/to/sol --download-root /absolute/path/to/glm --download-root /absolute/path/to/opus --download-root /absolute/path/to/deepseek"
+```
+
+The target writes `deployment-comparison.md`, `deployment-card.json`, and
+`deployment-card.md`. Use `SKILL=navigator` with the recommendation downloads
+to produce `navigator-comparison.md`, `navigator-card.json`, and
+`navigator-card.md`. Each card is generated first, so it remains available if
+an incomplete cohort prevents a balanced comparison. Set `CONCURRENT=1` when
+jobs ran concurrently.
 
 If submission fails because MLflow requires a workspace, inspect the EvalHub
 startup logs for a failed workspace-support probe. Ensure MLflow is available

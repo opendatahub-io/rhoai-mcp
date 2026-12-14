@@ -2,22 +2,26 @@ EVALHUB ?= evalhub
 PYTHON ?= python3
 POLL_INTERVAL ?= 15
 ARTIFACTS_DIR ?= ../results/evalhub-artifacts
+REPORT_DIR ?= $(abspath ../results/evalhub-report)
 SKILL ?= navigator
 
 export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR
 export SKILL PROVIDER_ID INCLUDE_DEEPSEEK
+export REPORT_DIR REPORT_ARGS CONCURRENT
 export MLFLOW_TRACKING_URI MLFLOW_TRACKING_TOKEN MLFLOW_TRACKING_SERVER_CERT_PATH MLFLOW_WORKSPACE MLFLOW_NAMESPACE
 
-.PHONY: help run monitor download
+.PHONY: help run monitor download report
 
 help:
 	@printf '%s\n' \
-	  'make run PROVIDER_ID=registered-id [SKILL=navigator]' \
+	  'make run PROVIDER_ID=registered-id [SKILL=navigator] [INCLUDE_DEEPSEEK=1]' \
 	  'make run PROVIDER_ID=registered-id SKILL=navigator-deploy [INCLUDE_DEEPSEEK=1]' \
 	  'make run CONFIG=job.yaml' \
 	  'make run CONFIGS="first.yaml second.yaml"' \
 	  'make monitor JOB_IDS="first-id second-id" [POLL_INTERVAL=15]' \
-	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]'
+	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]' \
+	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_DEEPSEEK=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
+	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
 
 run:
 	@set -efu; \
@@ -36,7 +40,7 @@ run:
 	  esac; \
 	  roster="config/$$SKILL-sweep"; \
 	  set -- "$$roster/openai.yaml" "$$roster/glm.yaml" "$$roster/anthropic.yaml"; \
-	  if [ "$$SKILL" = navigator-deploy ] && [ "$$INCLUDE_DEEPSEEK" = 1 ]; then \
+	  if [ "$$INCLUDE_DEEPSEEK" = 1 ]; then \
 	    set -- "$$@" "$$roster/deepseek.yaml"; \
 	  fi; \
 	  rendered_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rhoai-evalhub.XXXXXXXX"); \
@@ -94,3 +98,19 @@ monitor:
 download:
 	@set -efu; \
 	"$(PYTHON)" download_artifacts.py --evalhub "$(EVALHUB)" --output "$$ARTIFACTS_DIR" $$JOB_IDS
+
+report:
+	@set -efu; \
+	case "$$SKILL" in navigator|navigator-deploy) ;; *) echo 'Unsupported SKILL.' >&2; exit 2;; esac; \
+	if [ -z "$$REPORT_ARGS" ]; then echo 'Set REPORT_ARGS to the selected --download-root arguments.' >&2; exit 2; fi; \
+	mkdir -p "$$REPORT_DIR"; \
+	concurrent=; if [ "$$CONCURRENT" = 1 ]; then concurrent=--concurrent; fi; \
+	if [ "$$SKILL" = navigator-deploy ]; then \
+	  prefix=deployment; \
+	else \
+	  prefix=navigator; \
+	fi; \
+	extra=; if [ "$$INCLUDE_DEEPSEEK" = 1 ]; then extra=--include-deepseek; fi; \
+	$(MAKE) -C ../.. eval-compare SKILL="$$SKILL" ARGS="$$REPORT_ARGS $$concurrent --card $$extra --format json --output $$REPORT_DIR/$$prefix-card.json"; \
+	(cd ../.. && uv run --group eval python -m evals.reporting.cli render-card "$$REPORT_DIR/$$prefix-card.json" --output "$$REPORT_DIR/$$prefix-card.md"); \
+	$(MAKE) -C ../.. eval-compare SKILL="$$SKILL" ARGS="$$REPORT_ARGS $$concurrent --format markdown --output $$REPORT_DIR/$$prefix-comparison.md"

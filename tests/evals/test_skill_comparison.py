@@ -24,6 +24,7 @@ from evals.reporting.models import (
 )
 from evals.reporting.observations import read_agent_observations
 from evals.reporting.reader import load_records, record_from_dict
+from evals.reporting.recommendation_card import RecommendationCard
 from evals.reporting.skill_comparison import (
     QUALITY_METRICS,
     build_skill_comparison,
@@ -185,6 +186,123 @@ def test_deployment_card_reads_selected_evalhub_downloads(tmp_path: Path) -> Non
     assert len(attempts) == 2
     assert {a.evalhub["mlflow_run_id"] for a in attempts if a.evalhub} == {"mlflow-0", "mlflow-1"}
     assert all(a.total_tokens is not None for a in attempts)
+
+
+def test_recommendation_card_preserves_failures_missing_scores_and_cells(tmp_path: Path) -> None:
+    scenarios = ("navigator-happy-path", "navigator-vague-requirements")
+    rows = [
+        record(model, golden)
+        for model in ("enmaas-opus", "enmaas-sol", "enmaas-glm")
+        for golden in scenarios
+    ]
+    for row in rows:
+        row.environment.eval_model = "rits/zai-org/glm-5-3"
+    rows[0].checks.append(CheckRecord("recommendation_order", "fail", "before confirmation"))
+    rows[0].passed = False
+    rows[1].metrics.pop()
+    rows[2].dry_run = True
+    rows[2].metrics = []
+    rows[2].environment.eval_model = ""
+    rows.pop()
+    history = tmp_path / "history.jsonl"
+    history.write_text("\n".join(json.dumps(asdict(row)) for row in [*rows, rows[0]]))
+    common = [
+        "compare",
+        "--skill",
+        "navigator",
+        "--file",
+        str(history),
+        "--card",
+        "--include-deepseek",
+    ]
+    for run_id in sorted({row.run_id for row in rows}):
+        common.extend(["--run-id", run_id])
+    card_path, direct, regenerated = (
+        tmp_path / name for name in ("card.json", "direct.md", "regen.md")
+    )
+    main([*common, "--format", "json", "--output", str(card_path)])
+    main([*common, "--format", "markdown", "--output", str(direct)])
+    history.unlink()
+    main(["render-card", str(card_path), "--output", str(regenerated)])
+    assert direct.read_bytes() == regenerated.read_bytes()
+    card = RecommendationCard.model_validate_json(card_path.read_bytes())
+    assert len(card.cells) == 8
+    assert sum(not cell.attempts for cell in card.cells) == 3
+    by_attempt = {a.attempt_id: a for cell in card.cells for a in cell.attempts}
+    assert len(by_attempt) == 5
+    assert by_attempt[rows[0].attempt_id].hard_checks is False
+    assert by_attempt[rows[0].attempt_id].judged_overall is False
+    assert "recommendation_order: before confirmation" in by_attempt[rows[0].attempt_id].reasons
+    assert by_attempt[rows[1].attempt_id].judged_overall is None
+    assert by_attempt[rows[2].attempt_id].judged_overall is None
+    assert all(cell.self_judged for cell in card.cells if cell.model == "enmaas-glm")
+    assert "Incomplete (no attempt)" in direct.read_text()
+
+
+def test_recommendation_card_reads_evalhub_lineage(tmp_path: Path) -> None:
+    row = record("enmaas-opus", "navigator-happy-path")
+    root = tmp_path / "download"
+    artifact(root, row)
+    row.artifact_path = f"/former/location/{row.run_id}/{row.attempt_id}"
+    (root / "skill_history.jsonl").write_text(json.dumps(asdict(row)))
+    (root / "evalhub_download.json").write_text(
+        json.dumps(
+            {
+                "job_id": "job-1",
+                "mlflow_run_id": "mlflow-1",
+                "skill_run_id": row.run_id,
+                "benchmark_id": row.skill,
+            }
+        )
+    )
+    output = tmp_path / "card.json"
+    main(
+        [
+            "compare",
+            "--download-root",
+            str(root),
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(output),
+        ]
+    )
+    card = RecommendationCard.model_validate_json(output.read_bytes())
+    attempt = next(a for cell in card.cells for a in cell.attempts)
+    assert card.harness == "evalhub"
+    assert attempt.evalhub and attempt.evalhub["mlflow_run_id"] == "mlflow-1"
+    assert attempt.total_tokens is not None
+
+
+def test_recommendation_card_supports_checks_only_cohort(tmp_path: Path) -> None:
+    row = record("enmaas-sol", "navigator-happy-path")
+    row.dry_run = True
+    row.metrics = []
+    row.environment.eval_model = ""
+    history = tmp_path / "history.jsonl"
+    history.write_text(json.dumps(asdict(row)))
+    output = tmp_path / "card.json"
+    main(
+        [
+            "compare",
+            "--file",
+            str(history),
+            "--run-id",
+            row.run_id,
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(output),
+        ]
+    )
+    card = RecommendationCard.model_validate_json(output.read_bytes())
+    attempt = next(a for cell in card.cells for a in cell.attempts)
+    assert attempt.hard_checks is True
+    assert attempt.judged_overall is None
+    assert attempt.mcp_use is None
+    assert card.configuration["judge_model"] == ""
 
 
 def usage(input_tokens: int, output_tokens: int, reasoning: int, cached: int) -> dict[str, int]:

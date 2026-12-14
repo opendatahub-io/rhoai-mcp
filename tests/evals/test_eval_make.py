@@ -95,6 +95,50 @@ def test_help_and_invalid_skill(run_make):
         assert "Unsupported SKILL 'unknown'" in result.stderr
 
 
+@pytest.mark.parametrize("skill", ["navigator", "navigator-deploy"])
+def test_evalhub_report_uses_shared_markdown_comparison(run_make, tmp_path, monkeypatch, skill):
+    journal = tmp_path / "uv-calls.jsonl"
+    script = tmp_path / "uv.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "with open(os.environ['TEST_UV_JOURNAL'], 'a') as f:\n"
+        "    print(json.dumps(sys.argv[1:]), file=f)\n"
+    )
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nexec "$TEST_UV_PYTHON" "$TEST_UV_SCRIPT" "$@"\n')
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("TEST_UV_JOURNAL", str(journal))
+    monkeypatch.setenv("TEST_UV_PYTHON", sys.executable)
+    monkeypatch.setenv("TEST_UV_SCRIPT", str(script))
+    result = run_make(
+        "report",
+        f"SKILL={skill}",
+        "INCLUDE_DEEPSEEK=1",
+        "CONCURRENT=1",
+        f"REPORT_DIR={tmp_path}",
+        "REPORT_ARGS=--download-root /selected/run",
+        cwd=EVALHUB,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in journal.read_text().splitlines()]
+    comparison = calls[-1]
+    assert comparison[7:9] == ["--skill", skill]
+    assert "--card" not in comparison
+    assert comparison[comparison.index("--format") + 1] == "markdown"
+    assert "--concurrent" in comparison
+    filename = (
+        "deployment-comparison.md" if skill == "navigator-deploy" else "navigator-comparison.md"
+    )
+    assert comparison[comparison.index("--output") + 1] == str(tmp_path / filename)
+    assert len(calls) == 3
+    assert "--card" in calls[0] and "--include-deepseek" in calls[0]
+    assert "render-card" in calls[1]
+    prefix = "deployment" if skill == "navigator-deploy" else "navigator"
+    assert calls[0][calls[0].index("--output") + 1] == str(tmp_path / f"{prefix}-card.json")
+    assert calls[1][calls[1].index("--output") + 1] == str(tmp_path / f"{prefix}-card.md")
+
+
 @pytest.fixture
 def evalhub_stub(run_make, tmp_path, monkeypatch):
     if shutil.which("jq") is None:
@@ -148,6 +192,7 @@ else:
     ("overrides", "skill", "deepseek"),
     [
         ([], "navigator", False),
+        (["INCLUDE_DEEPSEEK=1"], "navigator", True),
         (["SKILL=navigator-deploy"], "navigator-deploy", False),
         (["SKILL=navigator-deploy", "INCLUDE_DEEPSEEK=1"], "navigator-deploy", True),
     ],

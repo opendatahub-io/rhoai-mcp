@@ -279,6 +279,7 @@ def build_skill_comparison(
     concurrent: bool = False,
     skill: str = "navigator",
     require_balance: bool = True,
+    include_checks_only: bool = False,
 ) -> SkillComparison:
     """Compare attempts for a single Skill using their recorded configuration."""
     if skill not in SKILL_REPORTS:
@@ -326,7 +327,7 @@ def build_skill_comparison(
         ) or (scenario and record.golden_id != scenario):
             excluded["outside_selection"] += 1
             continue
-        if record.dry_run and skill == "navigator":
+        if record.dry_run and skill == "navigator" and not include_checks_only:
             excluded["dry_run"] += 1
             continue
         if not record.attempt_id:
@@ -551,7 +552,10 @@ def build_skill_comparison(
         )
         efficiency["turns"] = _stat([row.record.turns for row in group])
         judged = [
-            row for row in group if skill == "navigator" or _judged(row.record, quality_metrics)
+            row
+            for row in group
+            if (skill == "navigator" and not include_checks_only)
+            or _judged(row.record, quality_metrics)
         ]
         summaries.append(
             ModelComparison(

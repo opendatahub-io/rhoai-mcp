@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
-CHECKS_VERSION = "v2-gpu-discovery"
+CHECKS_VERSION = "v3-navigator-handoff-agreement"
 
 
 @dataclass

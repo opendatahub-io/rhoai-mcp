@@ -12,7 +12,7 @@ MCP use takes the minimum of weighted tool-choice and argument scorecards. Each 
 
 An overall pass also requires a completed execution, successful skill routing, and all mandatory deterministic checks. A missing metric or judge error cannot pass. `CHECKS ONLY` identifies a run without judging. A check marked `unexercised` or `n/a` is not evidence that the branch passed.
 
-GPU discovery counts only when it returns identifiable inventory before a filtered recommendation. Denied or incomplete discovery requires customer inventory; an unfiltered recommendation requires explicit customer consent. Execution and earlier scores are never rewritten during replay, so updated check contracts may produce different results for the same attempt. The current check version is `v2-gpu-discovery`.
+GPU discovery counts only when it returns identifiable inventory before a filtered recommendation. Denied or incomplete discovery requires customer inventory; an unfiltered recommendation requires explicit customer consent. Execution and earlier scores are never rewritten during replay, so updated check contracts may produce different results for the same attempt. The current check version is `v3-navigator-handoff-agreement`.
 
 The migration evidence and its fidelity limitation are preserved in `docs/temp/deepseek-item-judge-migration.md` at commit `f91a661`. Historical scores use their original checks and judge versions and should not be silently combined with new scores.
 

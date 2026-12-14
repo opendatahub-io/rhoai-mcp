@@ -637,12 +637,13 @@ def _check_handoff_agreement(
             )
         return
     workload, workload_errors = confirmed_workload(transcript, intent, confirmation)
+    # The ordering check enforces workload confirmation. Compare the handoff
+    # with the offer the customer selected even if that offer was fetched early.
     recommendation, specification, selection_errors = selected_recommendation(
         transcript,
         intent,
         selection,
         *_selected_cells(transcript, intent.category, selection),
-        after_turn=confirmation,
     )
     # Carry the chosen offer's capacity into planning, with no average-demand fallback.
     workload["expected_qps"] = mapping(specification.get("traffic_profile")).get("expected_qps")

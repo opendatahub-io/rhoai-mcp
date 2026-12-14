@@ -292,7 +292,11 @@ NAVIGATOR_HAPPY_PATH = Golden(
         ),
         ScriptedTurn(
             name="priorities",
-            prompt="Response speed matters most, then cost. Use the defaults for anything else.",
+            prompt=(
+                "Response speed matters most, then cost. Use the defaults for anything else. "
+                "I'd like to compare distinct models. If the same model ranks for Balanced "
+                "and another category, please keep it under Balanced."
+            ),
             checkpoint=requires_skill("navigator"),
         ),
         ScriptedTurn(

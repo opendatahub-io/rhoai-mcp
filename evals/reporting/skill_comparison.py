@@ -412,19 +412,20 @@ def build_skill_comparison(
         for golden, sha in configuration["scenario_sha"].items():
             if frozen["scenario_sha"].get(golden) != sha:
                 raise ValueError(f"Cohort scenario hash differs for {golden}")
-        judge = frozen.get("judge", {})
-        for name, field_name in (
-            ("provider", "judge_provider"),
-            ("model", "judge_model"),
-            ("base_url", "judge_endpoint"),
-        ):
-            if judge.get(name) != configuration[field_name]:
-                raise ValueError(f"Cohort judge {name} differs from selected records")
-        if (
-            "reasoning_effort" in judge
-            and judge["reasoning_effort"] != configuration["judge_reasoning_effort"]
-        ):
-            raise ValueError("Cohort judge reasoning effort differs from selected records")
+        if any(not record.dry_run for record, _ in selected):
+            judge = frozen.get("judge", {})
+            for name, field_name in (
+                ("provider", "judge_provider"),
+                ("model", "judge_model"),
+                ("base_url", "judge_endpoint"),
+            ):
+                if judge.get(name) != configuration[field_name]:
+                    raise ValueError(f"Cohort judge {name} differs from selected records")
+            if (
+                "reasoning_effort" in judge
+                and judge["reasoning_effort"] != configuration["judge_reasoning_effort"]
+            ):
+                raise ValueError("Cohort judge reasoning effort differs from selected records")
         if frozen.get("versions", {}).get("fidelity") != configuration["rubric_version"]:
             raise ValueError("Cohort rubric version differs from selected records")
         thresholds = frozen.get("thresholds", {})
@@ -668,13 +669,13 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
             format_metric_score(next((m for m in r.metrics if m.name == name), None))
             for name in quality_metrics.values()
         ]
-        judged = _judged(r, quality_metrics)
+        has_status = not r.dry_run and (skill == "navigator" or _judged(r, quality_metrics))
         detail.append(
             [
                 r.environment.agent_model,
                 r.golden_id,
                 r.attempt_id,
-                ("Pass" if r.passed else "Fail") if skill == "navigator" or judged else "n/a",
+                ("Pass" if r.passed else "Fail") if has_status else "n/a",
                 *scores,
                 str(r.turns),
                 str(a.observations.output_tokens)

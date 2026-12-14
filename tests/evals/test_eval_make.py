@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -111,13 +112,15 @@ def test_evalhub_report_uses_shared_markdown_comparison(run_make, tmp_path, monk
     monkeypatch.setenv("TEST_UV_JOURNAL", str(journal))
     monkeypatch.setenv("TEST_UV_PYTHON", sys.executable)
     monkeypatch.setenv("TEST_UV_SCRIPT", str(script))
+    download = str(tmp_path / "selected $run; [1]")
+    report = tmp_path / "reports $(literal); [1]"
     result = run_make(
         "report",
         f"SKILL={skill}",
         "INCLUDE_DEEPSEEK=1",
         "CONCURRENT=1",
-        f"REPORT_DIR={tmp_path}",
-        "REPORT_ARGS=--download-root /selected/run",
+        f"REPORT_DIR={report}",
+        f"REPORT_ARGS=--download-root {shlex.quote(download)}",
         cwd=EVALHUB,
     )
     assert result.returncode == 0, result.stderr
@@ -130,13 +133,14 @@ def test_evalhub_report_uses_shared_markdown_comparison(run_make, tmp_path, monk
     filename = (
         "deployment-comparison.md" if skill == "navigator-deploy" else "navigator-comparison.md"
     )
-    assert comparison[comparison.index("--output") + 1] == str(tmp_path / filename)
+    assert comparison[comparison.index("--output") + 1] == str(report / filename)
+    assert comparison[comparison.index("--download-root") + 1] == download
     assert len(calls) == 3
     assert "--card" in calls[0] and "--include-deepseek" in calls[0]
     assert "render-card" in calls[1]
     prefix = "deployment" if skill == "navigator-deploy" else "navigator"
-    assert calls[0][calls[0].index("--output") + 1] == str(tmp_path / f"{prefix}-card.json")
-    assert calls[1][calls[1].index("--output") + 1] == str(tmp_path / f"{prefix}-card.md")
+    assert calls[0][calls[0].index("--output") + 1] == str(report / f"{prefix}-card.json")
+    assert calls[1][calls[1].index("--output") + 1] == str(report / f"{prefix}-card.md")
 
 
 @pytest.fixture
@@ -213,11 +217,14 @@ def test_submit_skill_roster(evalhub_stub, overrides, skill, deepseek):
     for submission, (_, model, api, url) in zip(submissions, models, strict=True):
         config = yaml.safe_load(submission["config"])
         assert config["model"] == {"name": model, "url": url, "auth": {"secret_ref": "enmaas-key"}}
+        parameters = {"agent_api": api, "judge": True, "judge_model": GLM}
+        if skill == "navigator" and api == "messages":
+            parameters["extra_settings"] = {"anthropic_thinking": {"type": "adaptive"}}
         assert config["benchmarks"] == [
             {
                 "id": skill,
                 "provider_id": "123",
-                "parameters": {"agent_api": api, "judge": True, "judge_model": GLM},
+                "parameters": parameters,
                 "primary_score": {"metric": "judged_pass_rate"},
             }
         ]

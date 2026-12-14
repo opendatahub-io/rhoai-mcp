@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
 CHECKS_VERSION = "v5-handoff-agreement-and-hardware-retry"
-DEPLOYMENT_CHECKS_VERSION = "v5-primary-hardware-fallback"
+DEPLOYMENT_CHECKS_VERSION = "v6-independent-write-verdict"
 
 
 def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:
@@ -367,10 +367,12 @@ def score_artifact(
         )
         deterministic.evidence_level = verdict.level
         deterministic.goal_reasons.extend(verdict.reasons)
-        if verdict.passed is False and deterministic.goal_result is not None:
-            deterministic.goal_result = False
-            if deterministic.outcome_class == "passed":
-                deterministic.outcome_class = "failed"
+        if verdict.passed is False:
+            passed = False
+            if deterministic.goal_result is not None:
+                deterministic.goal_result = False
+                if deterministic.outcome_class == "passed":
+                    deterministic.outcome_class = "failed"
         deterministic.goal_reasons = redactor.sanitize(deterministic.goal_reasons)
         deterministic.tool_reasons = redactor.sanitize(deterministic.tool_reasons)
         deterministic.tool_evidence = redactor.sanitize(deterministic.tool_evidence)

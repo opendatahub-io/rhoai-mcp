@@ -8,15 +8,20 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from evals.reporting.comparison import provider_comparison_report
 from evals.reporting.formatting import format_summary
 from evals.reporting.reader import load_records
 from evals.reporting.trending import score_trend_report
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
-def _write_output(path: Path, output: str, inputs: list[Path]) -> None:
-    if any(path.resolve() == source.resolve() for source in inputs):
+
+def _write_output(path: Path, output: str, inputs: Iterable[Path]) -> None:
+    resolved = path.resolve()
+    if any(resolved == source.resolve() for source in inputs):
         raise ValueError("Output must not overwrite comparison inputs")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(output + "\n", encoding="utf-8")
@@ -85,7 +90,8 @@ def main(argv: list[str] | None = None) -> None:
         "--download-root",
         action="append",
         type=Path,
-        help="A downloaded EvalHub MLflow run directory; repeat for all selected jobs",
+        help="A downloaded EvalHub MLflow run directory; repeat for all selected jobs. "
+        "Mutually exclusive with --run-id and --cohort.",
     )
     compare_parser.add_argument(
         "--artifacts-root",
@@ -180,10 +186,13 @@ def main(argv: list[str] | None = None) -> None:
         output = format_summary(records, run_id=args.run_id, fmt=args.format)
     elif args.command == "compare":
         try:
+            inputs = {
+                path for path in (args.cohort, Path(args.file) if args.file else None) if path
+            }
             if args.download_root:
                 from evals.reporting.evalhub_downloads import load_downloaded_records
 
-                records = load_downloaded_records(args.download_root)
+                records = load_downloaded_records(args.download_root, input_paths=inputs)
                 args.run_ids = sorted({r.run_id for r in records if r.skill == args.skill})
             comparison_options = {
                 "scenario": args.scenario,
@@ -236,14 +245,6 @@ def main(argv: list[str] | None = None) -> None:
 
                 if args.output.resolve() == DEFAULT_RESULTS_PATH.resolve():
                     parser.error("Output must not overwrite eval history")
-                inputs = [
-                    path for path in (args.cohort, Path(args.file) if args.file else None) if path
-                ]
-                inputs.extend(
-                    root / filename
-                    for root in args.download_root or []
-                    for filename in ("skill_history.jsonl", "evalhub_download.json")
-                )
                 _write_output(args.output, output, inputs)
                 return
         except (ValueError, OSError, KeyError, TypeError) as exc:

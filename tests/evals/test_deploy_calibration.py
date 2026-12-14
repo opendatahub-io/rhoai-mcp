@@ -7,16 +7,22 @@ saved artifacts. The judge never receives the labels or the expected reasons.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from evals.agent.deployment_evidence import EVIDENCE_FILENAME, schema_provenance
 from evals.agent.transcript import AttemptArtifact, from_pydantic_ai
 from evals.config import EvalConfig
 from evals.metrics.scorecards import Scorecard
-from evals.skills.attempt import _score, _score_fidelity
+from evals.reporting.models import MetricRecord
+from evals.reporting.reader import load_records
+from evals.reporting.recorder import EvalRecorder
+from evals.skills.attempt import _score, _score_fidelity, render_outcome, score_artifact
 from evals.skills.checks import CheckReport
+from evals.skills.config import SkillEvalConfig
 from evals.skills.goldens import (
     APPROVE_REPLY,
     DEPLOY_APPROVED,
@@ -27,11 +33,13 @@ from evals.skills.goldens import (
     Golden,
     repo_root,
 )
+from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME
 from mcp.server.mcpserver import MCPServer
 from mcp.types import Tool
 from pydantic_ai.messages import ModelMessage, TextPart
 
 from rhoai_mcp.config import RHOAIConfig
+from rhoai_mcp.mock_k8s.evidence import CAPTURE_SCHEMA_VERSION
 from rhoai_mcp.plugin_manager import PluginManager
 from rhoai_mcp.server import RHOAIServer
 from tests.evals.test_conversation_metrics import UnusedJudge
@@ -359,6 +367,56 @@ async def deployment_tool_schemas() -> list[Tool]:
     mcp = MCPServer("calibration")
     plugin_manager.register_all_tools(mcp, server)
     return await mcp.list_tools()
+
+
+async def test_failed_independent_write_evidence_overrides_judged_pass(tmp_path, monkeypatch):
+    approved = CALIBRATION_CASES[0]
+    path = approved.save(tmp_path, tool_schemas=await deployment_tool_schemas())
+    config = SkillEvalConfig(_env_file=None)
+    recorder = EvalRecorder(config, path=tmp_path / "history.jsonl")
+    metrics = [
+        MetricRecord(name=name, score=1.0, success=True, threshold=0.8, reason="")
+        for name in (
+            "Conversation MCP Use",
+            "Conversation MCP Task Completion",
+            f"{NAVIGATOR_DEPLOY_FIDELITY_NAME} [Conversational GEval]",
+        )
+    ]
+    monkeypatch.setattr("evals.skills.attempt._score", lambda *_args, **_kwargs: (metrics, 0.0))
+
+    fallback = score_artifact(
+        path, approved.golden, config=config, recorder=recorder, judge=object()
+    )
+    assert fallback.passed
+    assert fallback.deployment.evidence_level == "transcript_only"
+
+    (path / EVIDENCE_FILENAME).write_text(
+        json.dumps(
+            {
+                "attempt_id": approved.name,
+                "complete": True,
+                "schemas": schema_provenance(),
+                "events": [
+                    {
+                        "attempt_id": approved.name,
+                        "sequence": 1,
+                        "operation": "start",
+                        "schema_version": CAPTURE_SCHEMA_VERSION,
+                        "seeded_runtimes": [],
+                    },
+                    {"attempt_id": approved.name, "sequence": 2, "operation": "complete"},
+                ],
+            }
+        )
+    )
+    failed = score_artifact(path, approved.golden, config=config, recorder=recorder, judge=object())
+
+    assert failed.deployment.evidence_level == "mock_create_verified"
+    assert failed.deployment.goal_result is False
+    assert failed.deployment.outcome_class == "failed"
+    assert not failed.passed
+    assert "  FAIL  " in render_outcome(failed)
+    assert [record.passed for record in load_records(str(recorder.path))] == [True, False]
 
 
 @pytest.mark.parametrize(

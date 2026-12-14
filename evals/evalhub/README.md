@@ -179,8 +179,9 @@ use the GLM judge through the `enmaas-key` Secret described above, including
 GLM's self-judged attempts. The provider sets the judge's reasoning effort to
 low. Deployment jobs use the matching standalone profiles' sampling settings,
 including adaptive thinking for Opus. The Recommendation Opus job also
-enables adaptive thinking through `extra_settings`. [Recommendation manifests](config/navigator-sweep) ·
-[Deployment manifests](config/navigator-deploy-sweep).
+enables adaptive thinking through `extra_settings`. See the
+[recommendation manifests](config/navigator-sweep) and
+[deployment manifests](config/navigator-deploy-sweep).
 
 The Makefile uses `evalhub` and `jq` from `PATH` and the CLI's current
 connection settings. Set `EVALHUB=../../.venv/bin/evalhub` if you installed
@@ -212,6 +213,8 @@ Keep those IDs: if a later submission fails, earlier jobs remain submitted and
 should not be submitted again. The jobs may run concurrently after submission.
 
 Use one `--download-root` per selected `<job-id>/<mlflow-run-id>` directory.
+The downloaded histories supply the run IDs. The comparison CLI rejects a
+command that combines `--download-root` with `--run-id` or `--cohort`.
 Use available downloads from partial jobs in the same cohort and retain the
 reason for each missing run. The card marks missing cells incomplete. Generate
 the same Markdown comparison for each Skill; also save each Skill's card as
@@ -245,6 +248,8 @@ make -C evals/evalhub report SKILL=navigator-deploy INCLUDE_DEEPSEEK=1 CONCURREN
   REPORT_DIR=/absolute/path/to/report \
   REPORT_ARGS="--download-root /absolute/path/to/sol --download-root /absolute/path/to/glm --download-root /absolute/path/to/opus --download-root /absolute/path/to/deepseek"
 ```
+
+Within `REPORT_ARGS`, quote each download path that contains spaces.
 
 The target writes `deployment-comparison.md`, `deployment-card.json`, and
 `deployment-card.md`. Use `SKILL=navigator` with the recommendation downloads

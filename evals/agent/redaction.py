@@ -54,7 +54,7 @@ class EvalRedactor:
                             self._remember(base64.b64decode(encoded, validate=True).decode())
                 self._remember(payload.get("stringData"))
             for key, value in payload.items():
-                if _CREDENTIAL_FIELD.fullmatch(key):
+                if isinstance(key, str) and _CREDENTIAL_FIELD.fullmatch(key):
                     if key.casefold() == "authorization" and isinstance(value, str):
                         match = _BEARER.fullmatch(value)
                         self._remember(match[2] if match else value)
@@ -84,6 +84,9 @@ class EvalRedactor:
                 pass
             else:
                 value = value[:start] + self.text(value[start:end]) + value[end:]
+        return self._redact_text(value)
+
+    def _redact_text(self, value: str) -> str:
         value = _BEARER.sub(lambda m: m[1] + self._label(m[2]), value)
         value = _WORKFLOW_TOKEN.sub(lambda m: self._label(m[0]), value)
         if self.values:
@@ -97,7 +100,10 @@ class EvalRedactor:
 
     def sanitize(self, payload: Any) -> Any:
         if isinstance(payload, dict):
-            return {key: self.sanitize(value) for key, value in payload.items()}
+            return {
+                self._redact_text(key) if isinstance(key, str) else key: self.sanitize(value)
+                for key, value in payload.items()
+            }
         if isinstance(payload, list):
             return [self.sanitize(value) for value in payload]
         if isinstance(payload, tuple):

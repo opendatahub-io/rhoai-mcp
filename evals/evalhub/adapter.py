@@ -122,8 +122,10 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
     try:
         judge = create_judge_llm(config)
     except Exception as exc:
-        raise _safe_error(exc, EvalRedactor(target_key, judge_key)) from None
-    return agent, config, judge
+        error = _safe_error(exc, EvalRedactor(target_key, judge_key))
+    else:
+        return agent, config, judge
+    raise error
 
 
 async def _attempts(
@@ -274,6 +276,7 @@ class SkillAdapter(FrameworkAdapter):
     ) -> JobResults:
         started = time.monotonic()
         _phase(callbacks, JobPhase.INITIALIZING)
+        setup_error = None
         try:
             os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
             configure_deepeval()
@@ -313,7 +316,9 @@ class SkillAdapter(FrameworkAdapter):
                 root,
             )
         except Exception as exc:
-            raise _failed(callbacks, "skill_eval_setup_failed", exc) from None
+            setup_error = _failed(callbacks, "skill_eval_setup_failed", exc)
+        if setup_error is not None:
+            raise setup_error
 
         _phase(callbacks, JobPhase.RUNNING_EVALUATION)
         attempts: list[AttemptOutcome] = []

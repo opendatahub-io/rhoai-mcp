@@ -162,6 +162,22 @@ def test_anthropic_thinking_requires_messages_api(monkeypatch):
         )
 
 
+def test_deployment_extra_settings_override_roster_defaults(monkeypatch):
+    def agent_for(settings):
+        spec = _job_spec({"agent_api": "messages", "extra_settings": settings})
+        spec.benchmark_id = "navigator-deploy"
+        return impl._connections(spec, impl.Parameters.model_validate(spec.parameters))[0]
+
+    monkeypatch.setattr(
+        impl, "resolve_model_credentials", lambda: ModelCredentials(api_key="target-test-key")
+    )
+    assert agent_for({}).extra_settings["anthropic_thinking"] == {"type": "adaptive"}
+    settings = {"anthropic_thinking": {"type": "disabled"}}
+    assert (
+        agent_for(settings).extra_settings["anthropic_thinking"] == settings["anthropic_thinking"]
+    )
+
+
 @pytest.mark.parametrize("first_fails", [False, True])
 def test_deployment_branches_share_one_sdk_save(invocation, monkeypatch, first_fails):
     adapter, callbacks = invocation
@@ -272,6 +288,30 @@ def test_evalhub_failure_callback_masks_bearer_value():
     assert str(error) == status.error_message.message
     assert token not in str(error)
     assert "Bearer [redacted:" in str(error)
+
+
+def test_judge_setup_error_drops_unredacted_exception_chain(invocation, monkeypatch):
+    adapter, callbacks = invocation
+    spec = adapter.job_spec
+    spec.parameters = {"judge": True, "judge_model": "judge"}
+    target_key, judge_key = "synthetic-target-key", "synthetic-judge-key"
+    monkeypatch.setattr(
+        impl, "resolve_model_credentials", lambda: ModelCredentials(api_key=target_key)
+    )
+    monkeypatch.setattr(impl, "read_model_auth_key", {"judge_api-key": judge_key}.get)
+    monkeypatch.setattr(
+        impl,
+        "create_judge_llm",
+        Mock(side_effect=ValueError(f"Judge setup failed for {target_key} and {judge_key}")),
+    )
+
+    with pytest.raises(RuntimeError, match=r"Judge setup failed for \[redacted:") as captured:
+        adapter.run_benchmark_job(spec, callbacks)
+    assert captured.value.__context__ is None
+    assert captured.value.__cause__ is None
+    assert target_key not in str(captured.value)
+    assert judge_key not in str(captured.value)
+    assert callbacks.report_status.call_args.args[0].error_message.message == str(captured.value)
 
 
 @pytest.mark.parametrize(

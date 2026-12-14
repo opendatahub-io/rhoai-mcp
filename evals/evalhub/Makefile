@@ -2,11 +2,17 @@ EVALHUB ?= evalhub
 PYTHON ?= python3
 POLL_INTERVAL ?= 15
 ARTIFACTS_DIR ?= ../results/evalhub-artifacts
-REPORT_DIR ?= $(abspath ../results/evalhub-report)
 SKILL ?= navigator
 
 export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR
 export SKILL PROVIDER_ID INCLUDE_DEEPSEEK
+# Pass caller-supplied report arguments as data, including literal dollar signs.
+ifeq ($(origin REPORT_DIR),undefined)
+REPORT_DIR := $(abspath ../results/evalhub-report)
+else
+override REPORT_DIR := $(value REPORT_DIR)
+endif
+override REPORT_ARGS := $(value REPORT_ARGS)
 export REPORT_DIR REPORT_ARGS CONCURRENT
 export MLFLOW_TRACKING_URI MLFLOW_TRACKING_TOKEN MLFLOW_TRACKING_SERVER_CERT_PATH MLFLOW_WORKSPACE MLFLOW_NAMESPACE
 
@@ -23,6 +29,7 @@ help:
 	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_DEEPSEEK=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
 	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
 
+# The PROVIDER_ID allowlist excludes sed replacement metacharacters.
 run:
 	@set -efu; \
 	command -v jq >/dev/null || { echo 'Install jq before submitting jobs.' >&2; exit 2; }; \
@@ -100,17 +107,4 @@ download:
 	"$(PYTHON)" download_artifacts.py --evalhub "$(EVALHUB)" --output "$$ARTIFACTS_DIR" $$JOB_IDS
 
 report:
-	@set -efu; \
-	case "$$SKILL" in navigator|navigator-deploy) ;; *) echo 'Unsupported SKILL.' >&2; exit 2;; esac; \
-	if [ -z "$$REPORT_ARGS" ]; then echo 'Set REPORT_ARGS to the selected --download-root arguments.' >&2; exit 2; fi; \
-	mkdir -p "$$REPORT_DIR"; \
-	concurrent=; if [ "$$CONCURRENT" = 1 ]; then concurrent=--concurrent; fi; \
-	if [ "$$SKILL" = navigator-deploy ]; then \
-	  prefix=deployment; \
-	else \
-	  prefix=navigator; \
-	fi; \
-	extra=; if [ "$$INCLUDE_DEEPSEEK" = 1 ]; then extra=--include-deepseek; fi; \
-	$(MAKE) -C ../.. eval-compare SKILL="$$SKILL" ARGS="$$REPORT_ARGS $$concurrent --card $$extra --format json --output $$REPORT_DIR/$$prefix-card.json"; \
-	(cd ../.. && uv run --group eval python -m evals.reporting.cli render-card "$$REPORT_DIR/$$prefix-card.json" --output "$$REPORT_DIR/$$prefix-card.md"); \
-	$(MAKE) -C ../.. eval-compare SKILL="$$SKILL" ARGS="$$REPORT_ARGS $$concurrent --format markdown --output $$REPORT_DIR/$$prefix-comparison.md"
+	@"$(PYTHON)" report.py

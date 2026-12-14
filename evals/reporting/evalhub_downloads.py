@@ -34,11 +34,7 @@ def _artifact_directory(root: Path, record: EvalRecord) -> Path:
         for value in (run_id, record.attempt_id)
     ):
         raise ValueError("EvalHub run and attempt IDs must be single path components")
-    path = root / run_id / record.attempt_id
-    # Keep the recorded run and attempt path components even if either is linked.
-    for name in _REPLAY_FILES:
-        _contained(root, path / name)
-    return path
+    return root / run_id / record.attempt_id
 
 
 def _files(path: Path) -> dict[str, str]:
@@ -73,11 +69,14 @@ def _lineage(root: Path) -> dict[str, str | int] | None:
     return metadata
 
 
-def load_downloaded_records(roots: Iterable[Path]) -> list[EvalRecord]:
+def load_downloaded_records(
+    roots: Iterable[Path], *, input_paths: set[Path] | None = None
+) -> list[EvalRecord]:
     """Use only explicitly selected MLflow-run roots and their local artifacts.
 
     Identical scoring records copied into multiple roots are collapsed. Prefer a
     complete copy of an attempt when its files agree with the partial copy.
+    When requested, collect input paths from every root, including duplicate copies.
     """
     records: dict[tuple[str, str], EvalRecord] = {}
     for root in dict.fromkeys(path.resolve() for path in roots):
@@ -85,6 +84,8 @@ def load_downloaded_records(roots: Iterable[Path]) -> list[EvalRecord]:
         if not history.is_file():
             raise ValueError(f"EvalHub download has no skill_history.jsonl: {root}")
         lineage = _lineage(root)
+        if input_paths is not None:
+            input_paths.update((history, (root / "evalhub_download.json").resolve()))
         found = False
         with history.open(encoding="utf-8") as stream:
             for line_num, line in enumerate(stream, 1):
@@ -98,6 +99,9 @@ def load_downloaded_records(roots: Iterable[Path]) -> list[EvalRecord]:
                 if not record.skill or not record.attempt_id or not record.scoring_id:
                     raise ValueError(f"Missing EvalHub scoring identity in {history}:{line_num}")
                 path = _artifact_directory(root, record)
+                replay_files = [_contained(root, path / name) for name in _REPLAY_FILES]
+                if input_paths is not None:
+                    input_paths.update(replay_files)
                 if lineage and (
                     lineage.get("benchmark_id", record.skill) != record.skill
                     or lineage.get("skill_run_id", path.parent.name) != path.parent.name

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import socket
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -186,6 +187,39 @@ def test_deployment_card_reads_selected_evalhub_downloads(tmp_path: Path) -> Non
     assert len(attempts) == 2
     assert {a.evalhub["mlflow_run_id"] for a in attempts if a.evalhub} == {"mlflow-0", "mlflow-1"}
     assert all(a.total_tokens is not None for a in attempts)
+
+
+@pytest.mark.parametrize("filename", ["artifact.json", "messages.json", "deployment_evidence.json"])
+def test_downloaded_replay_files_are_protected_in_duplicate_roots(tmp_path, capsys, filename):
+    root = tmp_path / "download"
+    row = deployment_records()[0]
+    replay = artifact(root, row)
+    (replay / "deployment_evidence.json").write_text("{}")
+    (root / "skill_history.jsonl").write_text(json.dumps(asdict(row)))
+    duplicate = tmp_path / "duplicate"
+    shutil.copytree(root, duplicate)
+    destination = duplicate / replay.relative_to(root) / filename
+    before = destination.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "compare",
+                "--skill",
+                row.skill,
+                "--download-root",
+                str(root),
+                "--download-root",
+                str(duplicate),
+                "--card",
+                "--format",
+                "json",
+                "--output",
+                str(destination),
+            ]
+        )
+    assert error.value.code == 2
+    assert "Output must not overwrite comparison inputs" in capsys.readouterr().err
+    assert destination.read_bytes() == before
 
 
 def test_recommendation_card_preserves_failures_missing_scores_and_cells(tmp_path: Path) -> None:
@@ -890,6 +924,28 @@ def test_cohort_configuration_is_checked_against_embedded_records(
         data["frozen_configuration"]["versions"]["mcp"] = "old"
     with pytest.raises(ValueError, match="Cohort"):
         build_skill_comparison([], cohort=data)
+
+
+def test_checks_only_cohort_accepts_frozen_judge_settings_and_has_no_judged_passes(records):
+    for row in records:
+        row.dry_run = True
+        row.metrics = []
+        row.environment.eval_model = ""
+    data = cohort(records)
+    data["frozen_configuration"]["judge"]["reasoning_effort"] = "low"
+
+    report = build_skill_comparison([], cohort=data, include_checks_only=True)
+
+    assert report.configuration["judge_model"] == ""
+    assert all(model.judged_measured == 0 for model in report.models)
+    markdown = render_skill_comparison(report, fmt="markdown")
+    attempts = {row.attempt_id for row in records}
+    cells = [
+        [cell.strip() for cell in line.strip("|").split("|")] for line in markdown.splitlines()
+    ]
+    assert {
+        row[2]: row[3] for row in cells if len(row) > 3 and row[2] in attempts
+    } == dict.fromkeys(attempts, "n/a")
 
 
 def test_agent_settings_cannot_change_within_model(records: list[EvalRecord]) -> None:

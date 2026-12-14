@@ -239,7 +239,11 @@ def main(argv: list[str] | None = None) -> None:
                 )
             else:
                 output = provider_comparison_report(
-                    records, fmt=args.format, cohort_path=args.cohort, **comparison_options
+                    records,
+                    fmt=args.format,
+                    cohort_path=args.cohort,
+                    input_paths=inputs,
+                    **comparison_options,
                 )
             if args.output:
                 from evals.reporting.reader import DEFAULT_RESULTS_PATH

@@ -225,7 +225,8 @@ def test_downloaded_replay_files_are_protected_in_duplicate_roots(tmp_path, caps
 @pytest.mark.parametrize("skill", ["navigator", "navigator-deploy"])
 @pytest.mark.parametrize("portable", [False, True])
 @pytest.mark.parametrize("filename", ["artifact.json", "messages.json", "deployment_evidence.json"])
-def test_standalone_card_protects_replay_files(tmp_path, capsys, skill, portable, filename):
+@pytest.mark.parametrize("card", [False, True])
+def test_standalone_reports_protect_replay_files(tmp_path, capsys, skill, portable, filename, card):
     row = (
         record("enmaas-opus", "navigator-happy-path")
         if skill == "navigator"
@@ -238,7 +239,9 @@ def test_standalone_card_protects_replay_files(tmp_path, capsys, skill, portable
         row.artifact_path = f"/old/location/{row.run_id}/{row.attempt_id}"
     history = tmp_path / "history.jsonl"
     history.write_text(json.dumps(asdict(row)))
-    args = ["compare", "--skill", skill, "--file", str(history), "--run-id", row.run_id, "--card"]
+    args = ["compare", "--skill", skill, "--file", str(history), "--run-id", row.run_id]
+    if card:
+        args.append("--card")
     if portable:
         args += ["--artifacts-root", str(root)]
     destination = replay / filename

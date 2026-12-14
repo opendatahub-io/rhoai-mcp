@@ -22,6 +22,7 @@ def provider_comparison_report(
     scoring: str = "original",
     concurrent: bool = False,
     skill: str = "navigator",
+    input_paths: set[Path] | None = None,
 ) -> str:
     """Compare eval scores across agent backends/models.
 
@@ -52,6 +53,7 @@ def provider_comparison_report(
                 scoring=scoring,
                 concurrent=concurrent,
                 skill=skill,
+                input_paths=input_paths,
             ),
             fmt=fmt,
         )

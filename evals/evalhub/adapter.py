@@ -55,6 +55,7 @@ class Parameters(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     agent_api: Literal["responses", "chat", "messages"] = "responses"
+    extra_settings: dict[str, Any] = Field(default_factory=dict)
     judge: StrictBool = False
     judge_model: str = ""
     turn_timeout_s: int = Field(default=600, gt=0, strict=True)
@@ -69,6 +70,14 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
     if url.query or url.fragment or not spec.model.name.strip():
         raise ValueError("Supply a model name and a base URL without a query or fragment")
 
+    # Provider-specific ModelSettings keys are silently ignored by the wrong
+    # wire API, so reject the known Anthropic key up front; everything else is
+    # recorded verbatim with the results.
+    if "anthropic_thinking" in params.extra_settings and params.agent_api != "messages":
+        raise ValueError(
+            "extra_settings.anthropic_thinking is only supported with agent_api 'messages'"
+        )
+
     target_key = resolve_model_credentials().api_key
     agent = AgentModelSpec(
         id=spec.model.name,
@@ -76,6 +85,7 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
         base_url=spec.model.url,
         api_key_env="",
         api=params.agent_api,
+        extra_settings=dict(params.extra_settings),
         resolved_api_key=target_key or "local",
         anthropic_bearer_auth=bool(target_key and target_key.endswith(":ref")),
     )

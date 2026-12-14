@@ -9,6 +9,9 @@ benchmarks:
     provider_id: REPLACE_WITH_PROVIDER_ID
     parameters:
       agent_api: messages
+      extra_settings:
+        anthropic_thinking:
+          type: adaptive
       judge: true
       judge_model: rits/zai-org/glm-5-3
     primary_score:

@@ -176,9 +176,9 @@ recommendation scenarios `navigator-happy-path` and
 They submit three EvalHub jobs, each containing two conversations. All use the
 same GLM judge, so GLM judges its own attempts. All three use the `enmaas-key`
 Secret described above. The provider
-sets the GLM judge's reasoning effort to low. The EvalHub adapter does not
-request the adaptive thinking setting used by the local Opus roster, so the
-two runs are not identical.
+sets the GLM judge's reasoning effort to low. The Anthropic job passes the
+adaptive thinking setting from the local Opus roster through
+`extra_settings`, so the two runs match.
 
 Use the registered provider's `resource.id` to prepare the three job manifests
 in `demo_dir`.
@@ -239,7 +239,10 @@ using your EvalHub profile. Clear the shell token with `unset EVALHUB_TOKEN`
 after the last CLI command.
 
 `agent_api` selects OpenAI Responses (default), OpenAI Chat Completions, or
-Anthropic Messages. Use the API base URL expected by the client, typically
+Anthropic Messages. `extra_settings` passes additional pydantic-ai
+`ModelSettings` to the target model verbatim, such as the Anthropic
+adaptive-thinking setting used by the local Opus roster.
+Use the API base URL expected by the client, typically
 `https://host/v1` for OpenAI and `https://host` for Anthropic, and retain any
 gateway prefix. A proxied Messages endpoint must accept the bearer token
 injected by EvalHub's sidecar. Verify the endpoint and wire API together on the

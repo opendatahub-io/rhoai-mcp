@@ -30,6 +30,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
+from evals.agent.redaction import EvalRedactor
 from evals.agent.tracing import TracingSession, content, mark_error
 from evals.agent.transcript import (
     AgentTranscript,
@@ -231,6 +232,7 @@ async def run_conversation(
     skill: str = "",
     capture_deployment_evidence: bool = False,
     required_tools: set[str] | None = None,
+    redactor: EvalRedactor | None = None,
 ) -> ConversationResult:
     """Run a scripted conversation and capture everything needed to score it.
 
@@ -257,6 +259,7 @@ async def run_conversation(
 
     from pydantic_ai import capture_run_messages
     from pydantic_ai.exceptions import UsageLimitExceeded
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
     from pydantic_ai.usage import UsageLimits
 
     turns = [ScriptedTurn(prompt=t) if isinstance(t, str) else t for t in script]
@@ -267,6 +270,7 @@ async def run_conversation(
         task=turns[0].prompt if turns else "",
     )
     tracing = tracing or TracingSession()
+    redactor = redactor or EvalRedactor(spec.resolved_api_key or os.environ.get(spec.api_key_env))
     trace_attrs = {
         "rhoai.run_id": run_id,
         "rhoai.attempt_id": result.attempt_id,
@@ -305,7 +309,7 @@ async def run_conversation(
         with tracing.span(
             attempt_id=result.attempt_id, name="eval.setup", attributes=trace_attrs
         ) as span:
-            mark_error(span, result.error)
+            mark_error(span, redactor.text(result.error))
         result.trace_session_id = result.attempt_id if tracing.provider is not None else ""
         return result
 
@@ -353,7 +357,7 @@ async def run_conversation(
                         attributes={
                             **trace_attrs,
                             "rhoai.turn_index": index,
-                            "mlflow.spanInputs": content(turn.prompt, "user"),
+                            "mlflow.spanInputs": content(redactor.text(turn.prompt), "user"),
                         },
                     ) as span,
                     capture_run_messages() as captured,
@@ -378,14 +382,22 @@ async def run_conversation(
                         result.outcome = OUTCOME_MODEL_FAILURE
                         result.error_stage = f"usage_limit:{index}"
                         result.error = str(exc)
-                        mark_error(span, result.error)
+                        if span is not None:
+                            redactor.collect(
+                                ModelMessagesTypeAdapter.dump_python(history, mode="json")
+                            )
+                            mark_error(span, redactor.text(result.error))
                         break
                     except Exception as exc:  # noqa: BLE001
                         history = _extend(history, captured)
                         result.outcome = OUTCOME_MODEL_FAILURE
                         result.error_stage = f"model_error:{index}"
                         result.error = f"{type(exc).__name__}: {exc}"
-                        mark_error(span, result.error)
+                        if span is not None:
+                            redactor.collect(
+                                ModelMessagesTypeAdapter.dump_python(history, mode="json")
+                            )
+                            mark_error(span, redactor.text(result.error))
                         break
 
                     # Cumulative history; never concatenate successive snapshots.
@@ -393,8 +405,10 @@ async def run_conversation(
                     result.final_output = str(run.output or "")
                     result.turns_completed = index + 1
                     if span is not None:
+                        redactor.collect(ModelMessagesTypeAdapter.dump_python(history, mode="json"))
                         span.set_attribute(
-                            "mlflow.spanOutputs", content(result.final_output, "assistant")
+                            "mlflow.spanOutputs",
+                            content(redactor.text(result.final_output), "assistant"),
                         )
 
                 if on_turn is not None:
@@ -443,7 +457,7 @@ async def run_conversation(
             with tracing.span(
                 attempt_id=result.attempt_id, name="eval.setup", attributes=trace_attrs
             ) as span:
-                mark_error(span, result.error or "setup failed")
+                mark_error(span, redactor.text(result.error or "setup failed"))
         if tracing.provider is not None and (result.turns_completed or result.error_stage):
             result.trace_session_id = result.attempt_id
 

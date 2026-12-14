@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from evals.agent.models import AgentModelSpec
 from evals.agent.runner import ConversationResult
 from evals.agent.transcript import from_pydantic_ai
+from evals.reporting.cli import main as report_main
 from evals.reporting.reader import load_records
 from evals.reporting.recorder import EvalRecorder
 from evals.skills.attempt import run_attempt
@@ -19,7 +21,7 @@ from evals.skills.deployment_outcomes import DeploymentOutcomes, deployment_outc
 from evals.skills.goldens import DEPLOY_APPROVED, DEPLOY_CONSENT_WITHHELD, Golden
 from evals.skills.rescore import rescore
 from mcp.types import Tool
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 
 from tests.evals.test_conversation_metrics import UnusedJudge
 from tests.evals.test_deploy_calibration import (
@@ -212,15 +214,27 @@ async def test_saved_deterministic_verdict_survives_judge_and_replay(
     golden = DEPLOY_APPROVED
     config = SkillEvalConfig(_env_file=None, cluster_mode="mock")
     recorder = EvalRecorder(config, path=tmp_path / "history.jsonl")
-    spec = SimpleNamespace(id="offline-agent", describe=lambda: {"id": "offline-agent"})
+    key = "synthetic-eval-api-key"
+    bearer = "synthetic-bearer-value"
+    token = f"eyJ0cyI6MTIzfQ==.{'f' * 64}"
+    secret = "synthetic-kubernetes-secret-value"
+    encoded_secret = base64.b64encode(secret.encode()).decode()
+    spec = AgentModelSpec("enmaas-glm", "offline-model", None, "", resolved_api_key=key)
 
     async def fake_run(_spec: object, _script: object, **kwargs: Any) -> ConversationResult:
         assert kwargs["capture_deployment_evidence"] is True
+        messages = deployment_messages(CASES["approved-pending"])
+        plan = tool_part(messages, "plan_deployment", returned=True)
+        plan.content["extra_evidence"] = {"kind": "Secret", "data": {"password": encoded_secret}}
+        plan.content["workflow_token"] = token
+        echo = f"{key}; Bearer {bearer}; {token}; {secret}"
+        messages.append(assistant(TextPart(content=echo)))
         return ConversationResult(
             run_id=kwargs["run_id"],
             attempt_id=kwargs["attempt_id"],
             spec_id=spec.id,
-            messages=deployment_messages(CASES["approved-pending"]),
+            messages=messages,
+            final_output=echo,
             tool_schemas=tool_schemas,
             turns_completed=len(golden.script),
         )
@@ -253,4 +267,37 @@ async def test_saved_deterministic_verdict_survives_judge_and_replay(
     for record in records:
         assert {key: getattr(record, key) for key in asdict(first.deployment)} == asdict(
             first.deployment
+        )
+    for path in (recorder.path, *first.artifact_path.iterdir()):
+        text = path.read_text()
+        assert all(canary not in text for canary in (key, bearer, token, secret, encoded_secret)), (
+            path
+        )
+    plan = next(call for call in first.transcript.mcp_tool_calls if call.name == "plan_deployment")
+    token_label = plan.structured_result["workflow_token"]
+    assert token_label.startswith("[redacted:")
+    assert token_label in first.transcript.final_output
+    card = tmp_path / "card.json"
+    report_main(
+        [
+            "compare",
+            "--skill",
+            golden.skill,
+            "--file",
+            str(recorder.path),
+            "--run-id",
+            recorder.run_id,
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(card),
+        ]
+    )
+    markdown = tmp_path / "card.md"
+    report_main(["render-card", str(card), "--output", str(markdown)])
+    for path in (card, markdown):
+        assert all(
+            canary not in path.read_text()
+            for canary in (key, bearer, token, secret, encoded_secret)
         )

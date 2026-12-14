@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from evals.agent.redaction import EvalRedactor
+
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace.export import SpanExporter
 
@@ -29,8 +31,9 @@ def setup_tracing(*, exporter: SpanExporter | None = None) -> TracingSession:
         return TracingSession()
     try:
         from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+        from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor, TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+        from opentelemetry.trace import Status
 
         processor: SpanProcessor
         if endpoint:
@@ -47,9 +50,44 @@ def setup_tracing(*, exporter: SpanExporter | None = None) -> TracingSession:
                 if attempt_id := _attempt_id.get():
                     span.set_attribute("session.id", attempt_id)
 
+            def on_end(self, span: ReadableSpan) -> None:
+                attributes = dict(span.attributes or {})
+                redactor = EvalRedactor()
+                redactor.collect(attributes)
+                events = []
+                for event in span.events:
+                    details = dict(event.attributes or {})
+                    details.pop("exception.message", None)
+                    details.pop("exception.stacktrace", None)
+                    events.append(Event(event.name, redactor.sanitize(details), event.timestamp))
+                status = span.status
+                if not span.name.startswith("eval."):
+                    status = Status(status.status_code)
+                processor.on_end(
+                    ReadableSpan(
+                        name=span.name,
+                        context=span.context,
+                        parent=span.parent,
+                        resource=span.resource,
+                        attributes=redactor.sanitize(attributes),
+                        events=events,
+                        links=span.links,
+                        kind=span.kind,
+                        status=status,
+                        start_time=span.start_time,
+                        end_time=span.end_time,
+                        instrumentation_scope=span.instrumentation_scope,
+                    )
+                )
+
+            def shutdown(self) -> None:
+                processor.shutdown()
+
+            def force_flush(self, timeout_millis: int = 30000) -> bool:
+                return processor.force_flush(timeout_millis)
+
         provider = TracerProvider(resource=Resource.create({"service.name": "rhoai-skill-evals"}))
         provider.add_span_processor(SessionProcessor())
-        provider.add_span_processor(processor)
         return TracingSession(provider)
     except Exception as exc:  # noqa: BLE001 - tracing is optional
         logger.warning("Could not configure tracing (install the trace group): %s", exc)
@@ -69,7 +107,7 @@ class TracingSession:
         return [
             Instrumentation(
                 settings=InstrumentationSettings(
-                    tracer_provider=self.provider, include_content=True, version=5
+                    tracer_provider=self.provider, include_content=False, version=5
                 )
             )
         ]
@@ -93,7 +131,10 @@ class TracingSession:
         token = _attempt_id.set(attempt_id)
         try:
             with self.provider.get_tracer("rhoai-skill-evals").start_as_current_span(
-                name, context=Context()
+                name,
+                context=Context(),
+                record_exception=False,
+                set_status_on_exception=False,
             ) as span:
                 # Set explicitly as well, so injected providers used by callers work.
                 span.set_attribute("session.id", attempt_id)

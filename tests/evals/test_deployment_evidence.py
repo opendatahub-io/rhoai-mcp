@@ -280,7 +280,11 @@ async def test_concurrent_stdio_sessions_have_distinct_evidence(monkeypatch):
             )
 
         spec = SimpleNamespace(
-            id="offline", model_name="offline", build=lambda: FunctionModel(model)
+            id="offline",
+            model_name="offline",
+            resolved_api_key=None,
+            api_key_env="",
+            build=lambda: FunctionModel(model),
         )
         result = await run_conversation(
             spec,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from base64 import b64encode
 from collections.abc import Sequence
 from pathlib import PurePosixPath
@@ -18,6 +19,8 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.trace import SpanContext
+
+from evals.agent.redaction import EvalRedactor
 
 logger = logging.getLogger(__name__)
 
@@ -215,8 +218,10 @@ class MlflowTraceExporter(SpanExporter):
     def publish(self, run_id: str) -> list[dict[str, str]]:
         """After the provider drains, publish each complete trace for the saved run."""
         failures = []
+        redactor = EvalRedactor(os.environ.get("MLFLOW_TRACKING_TOKEN"))
 
         def report(trace_id: str, operation: str, error: str) -> None:
+            error = redactor.text(error)
             logger.warning("MLflow trace %s failed during %s: %s", trace_id, operation, error)
             failures.append({"trace_id": trace_id, "operation": operation, "error": error})
 

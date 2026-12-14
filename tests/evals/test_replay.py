@@ -182,14 +182,9 @@ async def test_live_scoring_and_replay_share_the_saved_record_path(
 ) -> None:
     from unittest.mock import AsyncMock
 
+    from evals.agent.models import AgentModelSpec
     from evals.agent.runner import ConversationResult
     from evals.skills.attempt import run_attempt
-
-    class Spec:
-        id = "offline-agent"
-
-        def describe(self) -> dict[str, str]:
-            return {"id": self.id, "model_name": "offline"}
 
     golden = NAVIGATOR_HAPPY_PATH
     config = SkillEvalConfig(_env_file=None, cluster_mode=cluster_mode)
@@ -219,7 +214,11 @@ async def test_live_scoring_and_replay_share_the_saved_record_path(
         "evals.skills.attempt.run_conversation", new=AsyncMock(side_effect=fake_run)
     ) as agent:
         first = await run_attempt(
-            golden, Spec(), recorder=recorder, config=config, results_root=tmp_path
+            golden,
+            AgentModelSpec("offline-agent", "offline", None, ""),
+            recorder=recorder,
+            config=config,
+            results_root=tmp_path,
         )
         replay = score_artifact(
             first.artifact_path,

@@ -31,13 +31,14 @@ async def test_runner_exports_attempt_sessions_turns_tools_and_errors(monkeypatc
         lambda **_kwargs: exporter,
     )
     tracing = setup_tracing()
+    bearer = "trace-canary-bearer"
 
     def respond(messages: Any, _info: Any) -> ModelResponse:
         part = messages[-1].parts[-1]
         if isinstance(part, ToolReturnPart):
             return ModelResponse(parts=[TextPart(content="done")])
         if part.content == "fail":
-            raise RuntimeError("model failed")
+            raise RuntimeError(f"model failed with Bearer {bearer}")
         return ModelResponse(parts=[ToolCallPart(tool_name="read_state", args={})])
 
     def build(*_args: Any, **_kwargs: Any) -> Any:
@@ -94,6 +95,8 @@ async def test_runner_exports_attempt_sessions_turns_tools_and_errors(monkeypatc
     )
     failed = next(span for span in roots if span.attributes["session.id"] == "a2")
     assert failed.status.status_code is StatusCode.ERROR
+    assert "Bearer [redacted:" in failed.status.description
+    assert all(bearer not in span.to_json() for span in spans)
     assert first.trace_session_id == "a1" and second.trace_session_id == "a2"
 
     monkeypatch.setattr(runner, "build_agent", Mock(side_effect=RuntimeError("setup failed")))

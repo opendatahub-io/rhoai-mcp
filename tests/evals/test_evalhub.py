@@ -263,6 +263,17 @@ def test_failure_retains_available_evidence(invocation, monkeypatch, failure):
     callbacks.report_results.assert_not_called()
 
 
+def test_evalhub_failure_callback_masks_bearer_value():
+    callbacks = Mock()
+    token = "synthetic-callback-bearer"
+    error = impl._failed(callbacks, "failure", RuntimeError(f"Request failed with Bearer {token}"))
+    status = callbacks.report_status.call_args.args[0]
+    assert status.status == JobStatus.FAILED
+    assert str(error) == status.error_message.message
+    assert token not in str(error)
+    assert "Bearer [redacted:" in str(error)
+
+
 @pytest.mark.parametrize(
     ("case", "methods"),
     [

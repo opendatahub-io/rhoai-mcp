@@ -31,6 +31,7 @@ from evalhub.models.api import PrimaryScore
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from evals.agent.models import SPECS, AgentModelSpec
+from evals.agent.redaction import EvalRedactor
 from evals.agent.runner import OUTCOME_HARNESS_ERROR
 from evals.agent.tracing import otlp_endpoint, setup_tracing
 from evals.config import ClusterMode, LLMProvider
@@ -118,7 +119,11 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
     config.eval_model = params.judge_model.strip()
     config.eval_model_base_url = judge_url or spec.model.url
     config.eval_api_key = judge_key or target_key or "local"
-    return agent, config, create_judge_llm(config)
+    try:
+        judge = create_judge_llm(config)
+    except Exception as exc:
+        raise _safe_error(exc, EvalRedactor(target_key, judge_key)) from None
+    return agent, config, judge
 
 
 async def _attempts(
@@ -167,13 +172,26 @@ def _phase(callbacks: JobCallbacks, phase: JobPhase) -> None:
     callbacks.report_status(JobStatusUpdate(status=JobStatus.RUNNING, phase=phase))
 
 
-def _failed(callbacks: JobCallbacks, code: str, error: Exception) -> None:
+def _safe_error(error: Exception, redactor: EvalRedactor) -> Exception:
+    original = str(error)
+    message = redactor.text(original)
+    return error if message == original else RuntimeError(message)
+
+
+def _failed(
+    callbacks: JobCallbacks, code: str, error: Exception, redactor: EvalRedactor | None = None
+) -> Exception:
+    redactor = redactor or EvalRedactor(
+        os.environ.get("ENMAAS_KEY"), os.environ.get("MLFLOW_TRACKING_TOKEN")
+    )
+    safe_error = _safe_error(error, redactor)
     callbacks.report_status(
         JobStatusUpdate(
             status=JobStatus.FAILED,
-            error_message=MessageInfo(message=str(error), message_code=code),
+            error_message=MessageInfo(message=str(safe_error), message_code=code),
         )
     )
+    return safe_error
 
 
 def _persist(
@@ -214,8 +232,7 @@ def _persist(
                 OCIArtifactSpec(files_path=root, coordinates=spec.exports.oci.coordinates)
             )
         except Exception as exc:
-            _failed(callbacks, "skill_eval_oci_export_failed", exc)
-            raise
+            raise _failed(callbacks, "skill_eval_oci_export_failed", exc) from None
 
 
 class SkillAdapter(FrameworkAdapter):
@@ -296,8 +313,7 @@ class SkillAdapter(FrameworkAdapter):
                 root,
             )
         except Exception as exc:
-            _failed(callbacks, "skill_eval_setup_failed", exc)
-            raise
+            raise _failed(callbacks, "skill_eval_setup_failed", exc) from None
 
         _phase(callbacks, JobPhase.RUNNING_EVALUATION)
         attempts: list[AttemptOutcome] = []
@@ -318,7 +334,9 @@ class SkillAdapter(FrameworkAdapter):
             )
         except Exception as exc:
             harness_error = exc
-            logger.exception("Skill harness failed; retaining attempt files in %s", root)
+            logger.error(
+                "Skill harness failed (%s); retaining attempt files in %s", type(exc).__name__, root
+            )
 
         _phase(callbacks, JobPhase.POST_PROCESSING)
         count = len(attempts)
@@ -375,6 +393,10 @@ class SkillAdapter(FrameworkAdapter):
         if harness_error is None or any(root.iterdir()):
             _persist(callbacks, results, spec, root, trace_exporter)
         if harness_error is not None:
-            _failed(callbacks, "skill_eval_harness_failed", harness_error)
-            raise harness_error
+            raise _failed(
+                callbacks,
+                "skill_eval_harness_failed",
+                harness_error,
+                EvalRedactor(model.resolved_api_key, config.eval_api_key),
+            ) from None
         return results

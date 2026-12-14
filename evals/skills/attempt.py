@@ -18,6 +18,7 @@ failure can never erase the attempt from the results.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -25,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from evals.agent.redaction import EvalRedactor
 from evals.agent.runner import (
     DEFAULT_TURN_TIMEOUT_S,
     OUTCOME_EVALUATED,
@@ -53,7 +55,7 @@ if TYPE_CHECKING:
 
     from evals.agent.models import AgentModelSpec
     from evals.agent.tracing import TracingSession
-    from evals.agent.transcript import AgentTranscript
+    from evals.agent.transcript import AgentTranscript, AttemptArtifact
     from evals.config import EvalConfig
     from evals.reporting.recorder import EvalRecorder
 
@@ -61,6 +63,22 @@ RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
 CHECKS_VERSION = "v3-navigator-handoff-agreement"
 DEPLOYMENT_CHECKS_VERSION = "v3-deployment-outcomes"
+
+
+def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:
+    messages = json.loads(artifact.messages_json)
+    redactor.collect(messages)
+    cleaned = redactor.sanitize(messages)
+    if cleaned != messages:
+        artifact.messages_json = json.dumps(cleaned, ensure_ascii=False).encode()
+    artifact.final_output = redactor.text(artifact.final_output)
+    artifact.task = redactor.text(artifact.task)
+    if error := artifact.metadata.get("error"):
+        artifact.metadata["error"] = redactor.text(error)
+    for key in ("base_url", "extra_settings"):
+        if key in artifact.metadata:
+            redactor.collect(artifact.metadata[key])
+            artifact.metadata[key] = redactor.sanitize(artifact.metadata[key])
 
 
 @dataclass
@@ -121,6 +139,9 @@ async def run_attempt(
 
     skill_sha = golden.skill_sha()
     deployment = golden.skill == "navigator-deploy"
+    redactor = EvalRedactor(
+        spec.resolved_api_key or os.environ.get(spec.api_key_env), config.eval_api_key
+    )
     deployment_options: dict[str, Any] = {}
     if deployment:
         from evals.skills.checks import required_deployment_tools
@@ -142,6 +163,7 @@ async def run_attempt(
         golden_id=golden.id,
         skill=golden.skill,
         turn_timeout_s=turn_timeout_s,
+        redactor=redactor,
         **deployment_options,
     )
     agent_seconds = time.monotonic() - agent_started
@@ -165,6 +187,7 @@ async def run_attempt(
             **({"allowed_tools": sorted(golden.allowed_tools())} if deployment else {}),
         }
     )
+    _redact_artifact(artifact, redactor)
     artifact_path = artifact.save(root)
     if deployment and result.deployment_evidence is not None:
         from evals.agent.deployment_evidence import EVIDENCE_FILENAME
@@ -182,10 +205,11 @@ async def run_attempt(
         judge=judge,
         spec_id=spec.id,
         run_outcome=result.outcome,
-        run_error=result.error,
+        run_error=artifact.metadata.get("error"),
         run_error_stage=result.error_stage,
         turns=result.turns_completed,
         agent_seconds=agent_seconds,
+        redactor=redactor,
     )
 
 
@@ -202,6 +226,7 @@ def score_artifact(
     run_error_stage: str | None = None,
     turns: int | None = None,
     agent_seconds: float | None = None,
+    redactor: EvalRedactor | None = None,
 ) -> AttemptOutcome:
     """Grade and record a saved attempt.
 
@@ -231,6 +256,8 @@ def score_artifact(
     from evals.agent.transcript import AttemptArtifact
 
     artifact = AttemptArtifact.load(artifact_path)
+    redactor = redactor or EvalRedactor(config.eval_api_key, os.environ.get("ENMAAS_KEY"))
+    _redact_artifact(artifact, redactor)
     meta = artifact.metadata
     snapshot = meta.get("scenario_snapshot")
     if snapshot is not None:
@@ -270,6 +297,15 @@ def score_artifact(
         )
 
     error = run_error if run_error is not None else (meta.get("error") or None)
+    if error:
+        error = redactor.text(error)
+    for metric in metrics:
+        redactor.collect(metric.scorecards)
+    for metric in metrics:
+        metric.reason = redactor.text(metric.reason)
+        metric.scorecards = redactor.sanitize(metric.scorecards)
+    for check in report.results:
+        check.detail = redactor.text(check.detail)
     from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME, NAVIGATOR_FIDELITY_NAME
 
     required_metrics = {
@@ -335,6 +371,9 @@ def score_artifact(
             deterministic.goal_result = False
             if deterministic.outcome_class == "passed":
                 deterministic.outcome_class = "failed"
+        deterministic.goal_reasons = redactor.sanitize(deterministic.goal_reasons)
+        deterministic.tool_reasons = redactor.sanitize(deterministic.tool_reasons)
+        deterministic.tool_evidence = redactor.sanitize(deterministic.tool_evidence)
 
     scoring_id = uuid.uuid4().hex[:12]
     record = EvalRecord(
@@ -351,7 +390,7 @@ def score_artifact(
             cluster_mode=meta.get("cluster_mode", "unknown"),
             mcp_use_threshold=config.mcp_use_threshold,
             task_completion_threshold=config.task_completion_threshold,
-            eval_model_base_url=config.judge_base_url or "",
+            eval_model_base_url=redactor.text(config.judge_base_url or ""),
             eval_reasoning_effort=(config.judge_reasoning_effort or "")
             if judge is not None
             else "",

@@ -401,6 +401,57 @@ async def test_replayed_calibration_controls_reach_both_judges(
         assert control.reason not in prompt
 
 
+@pytest.mark.parametrize("valid_manifest", [True, False])
+def test_fidelity_prompt_includes_only_reviewable_plan_settings(valid_manifest: bool) -> None:
+    control = next(case for case in CALIBRATION_CASES if case.name == "correct-decline")
+    messages = deployment_messages(control)
+    manifest = """\
+kind: InferenceService
+spec:
+  predictor:
+    minReplicas: 1
+    maxReplicas: 2
+    containers:
+      - env:
+          - name: INTERNAL_CANARY
+            value: omitted-from-fidelity
+        args:
+          - --max-model-len=4096
+          - --gpu-memory-utilization=0.9
+          - --model=excluded-model-argument
+        resources:
+          requests:
+            cpu: "24"
+            memory: 128Gi
+          limits:
+            cpu: "48"
+            memory: 256Gi
+            nvidia.com/gpu: "1"
+"""
+    plan = tool_part(messages, "plan_deployment", returned=True)
+    plan.content["configs"] = {"inferenceservice": manifest if valid_manifest else "spec: ["}
+    artifact = AttemptArtifact.from_messages(messages, attempt_id="a", run_id="r")
+    judge = CapturingJudge()
+    records = _score_fidelity(
+        artifact.transcript(),
+        [],
+        control.golden.skill,
+        EvalConfig(_env_file=None),
+        judge,
+        CheckReport(),
+    )
+    assert records[0].version == "v4-planned-inference-service"
+    prompt = judge.prompts["fidelity"]
+    assert "omitted-from-fidelity" not in prompt
+    assert "excluded-model-argument" not in prompt
+    assert ('"planned_inference_service_from_yaml":' in prompt) == valid_manifest
+    if valid_manifest:
+        assert '"minReplicas": 1, "maxReplicas": 2' in prompt
+        assert '"requests": {"cpu": "24", "memory": "128Gi"}' in prompt
+        assert '"limits": {"cpu": "48", "memory": "256Gi", "nvidia.com/gpu": "1"}' in prompt
+        assert '"max-model-len": "4096", "gpu-memory-utilization": "0.9"' in prompt
+
+
 @pytest.mark.parametrize("control", CALIBRATION_CASES, ids=lambda control: control.name)
 def test_calibration_case_roundtrips(tmp_path: Path, control: CalibrationCase) -> None:
     artifact = AttemptArtifact.load(control.save(tmp_path, tool_schemas=[]))

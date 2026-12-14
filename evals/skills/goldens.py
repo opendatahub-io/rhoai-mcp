@@ -40,7 +40,12 @@ if TYPE_CHECKING:
 SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
 
 #: Bump when rubric wording or fidelity-visible evidence changes.
-RUBRIC_VERSION = "v3"  # Deployment consent, prerequisite and final-result guidance.
+RUBRIC_VERSION = "v3"
+DEPLOYMENT_RUBRIC_VERSION = "v4-planned-inference-service"
+
+
+def rubric_version_for(skill: str) -> str:
+    return DEPLOYMENT_RUBRIC_VERSION if skill == "navigator-deploy" else RUBRIC_VERSION
 
 
 # --------------------------------------------------------------------------- #

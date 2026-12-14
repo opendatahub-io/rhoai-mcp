@@ -48,7 +48,7 @@ from evals.skills.deployment_outcomes import (
     deployment_gate_index,
     deployment_outcomes,
 )
-from evals.skills.goldens import RUBRIC_VERSION, Golden
+from evals.skills.goldens import Golden, rubric_version_for
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -181,7 +181,7 @@ async def run_attempt(
             else None,
             # An empty hash prevents comparison if the skill changed during the run.
             "skill_sha": skill_sha if skill_sha == golden.skill_sha() else "",
-            "rubric_version": RUBRIC_VERSION,
+            "rubric_version": rubric_version_for(golden.skill),
             **spec.describe(),
             "cluster_mode": config.cluster_mode.value,
             **({"allowed_tools": sorted(golden.allowed_tools())} if deployment else {}),
@@ -417,7 +417,7 @@ def score_artifact(
         is_rescore=agent_seconds is None,
         skill_sha=str(meta.get("skill_sha", "")),
         scenario_sha=str(meta.get("scenario_sha", "")),
-        rubric_version=RUBRIC_VERSION,
+        rubric_version=rubric_version_for(golden.skill),
         checks_version=DEPLOYMENT_CHECKS_VERSION if deterministic else CHECKS_VERSION,
         generation_git=meta.get("generation_git", {}),
         **(asdict(deterministic) if deterministic else {}),
@@ -636,11 +636,11 @@ def _score_fidelity(
                 success=False,
                 threshold=metric.threshold,
                 reason=f"{type(exc).__name__}: {exc}",
-                version=RUBRIC_VERSION,
+                version=rubric_version_for(skill),
             )
         ]
 
     records, _ = metric_records_from(result)
     for record in records:
-        record.version = RUBRIC_VERSION
+        record.version = rubric_version_for(skill)
     return records

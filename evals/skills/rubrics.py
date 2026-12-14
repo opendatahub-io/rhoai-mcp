@@ -19,7 +19,7 @@ Two design rules the fidelity rubrics follow:
 
 Evaluation steps are deliberately phrased as *observable* behaviours rather than
 impressions, so two runs of the same judge agree more often. Bump
-``RUBRIC_VERSION`` in ``goldens.py`` when fidelity wording changes. Completion
+the corresponding rubric version in ``goldens.py`` when fidelity wording changes. Completion
 guidance uses ``CONVERSATION_METRIC_VERSION``; scores from different versions
 are not comparable.
 """
@@ -124,7 +124,10 @@ NAVIGATOR_DEPLOY_STEPS = [
     "Accept starting at the plan phase with a complete handoff. Otherwise check the "
     "workload, hardware and configuration gates. Check that the assistant announces the "
     "phases it performs and presents the plan in readable tables or prose.",
-    "Compare the displayed plan to the planner result. Require every reported issue "
+    "Compare the displayed plan to the planner result, including the planned "
+    "InferenceService settings extracted from the YAML. Treat those settings as proposed "
+    "configuration. Check numeric claims against the corresponding values and distinguish a "
+    "contradiction from a field omitted by the compact tool rendering. Require every reported issue "
     "and warning to be disclosed before the request for approval. Require storage "
     "resolution and explain any remaining blocker without proceeding.",
     "Look for a customer reply explicitly approving the disclosed final plan. Acknowledge "

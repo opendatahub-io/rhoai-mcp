@@ -122,3 +122,12 @@ class EvalRecord:
     rubric_version: str = ""
     checks_version: str = ""
     generation_git: dict[str, str] = field(default_factory=dict)
+    goal_result: bool | None = None
+    tool_result: bool | None = None
+    evidence_level: str = ""
+    outcome_class: str = ""
+    goal_reasons: list[str] = field(default_factory=list)
+    tool_reasons: list[str] = field(default_factory=list)
+    tool_evidence: dict[str, Any] = field(default_factory=dict)
+    evalhub: dict[str, str | int] | None = None
+    """Job and MLflow provenance from the explicitly selected download index."""

@@ -11,6 +11,10 @@ from evals.skills.goldens import DEPLOY_APPROVED, GPU_REPLY, NAVIGATOR_GOLDENS, 
 from tests.evals.test_skill_agreement import workflow
 
 CHECK = "navigator_recommend_after_hardware_confirmation"
+FULL_SLOTS = {
+    key: {"model_id": f"model-{key}"}
+    for key in ("top_balanced", "top_cost", "top_performance", "top_quality")
+}
 
 
 def conversation(
@@ -133,13 +137,64 @@ def test_fallback_requires_a_successful_prior_constrained_call_with_empty_slot()
     fallback.arguments["preferred_gpu_types"] = []
     primary.structured_result = {"recommendations": {"top_balanced": None}}
     assert status(transcript) == "pass"
-    primary.structured_result = {"recommendations": {"top_balanced": {"model_id": "model"}}}
+    primary.structured_result = {"recommendations": FULL_SLOTS}
     assert status(transcript) == "fail"
     primary.structured_result = {"error": "failed", "recommendations": {"top_balanced": None}}
     assert status(transcript) == "fail"
     primary.structured_result = {"recommendations": {"top_balanced": None}}
     primary.turn_index = 3
     assert status(transcript) == "fail"
+
+
+@pytest.mark.parametrize("slots", [{}, {k: v for k, v in FULL_SLOTS.items() if k != "top_cost"}])
+def test_primary_search_missing_slot_allows_fallback(slots: dict[str, Any]) -> None:
+    transcript = conversation([5, 6])
+    primary, fallback = transcript.tool_calls
+    primary.structured_result = {"recommendations": slots}
+    fallback.arguments["preferred_gpu_types"] = []
+    assert status(transcript) == "pass"
+
+
+@pytest.mark.parametrize("variation", ["matched", "changed_constraint", "tool_error", "early"])
+def test_duplicate_rerun_accepts_only_matching_no_result_retry(variation: str) -> None:
+    # Condensed from Opus EvalHub attempt 1bba34d8ccf6: the primary search
+    # returned four slots, both constrained reruns returned {}, then Opus made
+    # two unfiltered calls. Preserve call order and the actual flagged IDs.
+    transcript = conversation([3, 4, 4, 5, 5])
+    transcript.tool_calls.insert(
+        0,
+        discovery({"has_gpus": True, "gpu_info": {"product": "NVIDIA-A100-SXM4-80GB", "total": 8}}),
+    )
+    primary, cost_rerun, quality_rerun, cost_fallback, quality_fallback = transcript.tool_calls[1:]
+    primary.structured_result = {"recommendations": FULL_SLOTS}
+    cost_rerun.arguments["max_cost_per_month"] = 1788.5
+    quality_rerun.arguments["min_quality"] = 33
+    cost_rerun.structured_result = quality_rerun.structured_result = {"recommendations": {}}
+    cost_fallback.call_id = "toolu_vrtx_01T6Uabh3uUus61WKZiuLpvV"
+    quality_fallback.call_id = "toolu_vrtx_01RTXxo5LcwrxC4dPUMzcrFG"
+    cost_fallback.arguments = {"preferred_gpu_types": [], "max_cost_per_month": 1788.5}
+    quality_fallback.arguments = {"preferred_gpu_types": [], "min_quality": 33}
+    if variation == "changed_constraint":
+        cost_fallback.arguments["max_cost_per_month"] = 1800
+    elif variation == "tool_error":
+        cost_rerun.outcome = "failed"
+    elif variation == "early":
+        cost_fallback.turn_index = cost_rerun.turn_index
+
+    report = check_navigator(transcript, hardware_reply=GPU_REPLY, expect_handoff=False)
+    check = next(c for c in report.results if c.name == CHECK)
+    assert check.status == ("pass" if variation == "matched" else "fail")
+    assert (cost_fallback.call_id in check.detail) == (variation != "matched")
+    assert quality_fallback.call_id not in check.detail
+
+
+def test_missing_or_malformed_recommendation_payload_does_not_authorize_fallback() -> None:
+    transcript = conversation([5, 6])
+    primary, fallback = transcript.tool_calls
+    fallback.arguments["preferred_gpu_types"] = []
+    for result in ({}, {"recommendations": None}, {"recommendations": []}):
+        primary.structured_result = result
+        assert status(transcript) == "fail"
 
 
 def discovery(result: Any, *, outcome: str = "success", index: int = 2) -> ToolCallRecord:

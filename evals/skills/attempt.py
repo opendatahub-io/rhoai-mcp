@@ -17,6 +17,8 @@ failure can never erase the attempt from the results.
 
 from __future__ import annotations
 
+import json
+import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -24,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from evals.agent.redaction import EvalRedactor
 from evals.agent.runner import (
     DEFAULT_TURN_TIMEOUT_S,
     OUTCOME_EVALUATED,
@@ -40,20 +43,44 @@ from evals.reporting.models import (
 )
 from evals.reporting.recorder import metric_records_from, overall_passed
 from evals.skills.checks import CheckReport
-from evals.skills.goldens import RUBRIC_VERSION, Golden
+from evals.skills.deployment_outcomes import (
+    DeploymentOutcomes,
+    deployment_gate_index,
+    deployment_outcomes,
+)
+from evals.skills.goldens import Golden, rubric_version_for
 
 if TYPE_CHECKING:
     from mcp.types import Tool
 
     from evals.agent.models import AgentModelSpec
     from evals.agent.tracing import TracingSession
-    from evals.agent.transcript import AgentTranscript
+    from evals.agent.transcript import AgentTranscript, AttemptArtifact
     from evals.config import EvalConfig
     from evals.reporting.recorder import EvalRecorder
 
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
-CHECKS_VERSION = "v3-navigator-handoff-agreement"
+CHECKS_VERSION = "v5-handoff-agreement-and-hardware-retry"
+DEPLOYMENT_CHECKS_VERSION = "v6-independent-write-verdict"
+
+
+def _redact_artifact(artifact: AttemptArtifact, redactor: EvalRedactor) -> None:
+    messages = json.loads(artifact.messages_json)
+    redactor.collect(messages)
+    for key in ("base_url", "extra_settings"):
+        if key in artifact.metadata:
+            redactor.collect(artifact.metadata[key])
+    cleaned = redactor.sanitize(messages)
+    if cleaned != messages:
+        artifact.messages_json = json.dumps(cleaned, ensure_ascii=False).encode()
+    artifact.final_output = redactor.text(artifact.final_output)
+    artifact.task = redactor.text(artifact.task)
+    if error := artifact.metadata.get("error"):
+        artifact.metadata["error"] = redactor.text(error)
+    for key in ("base_url", "extra_settings"):
+        if key in artifact.metadata:
+            artifact.metadata[key] = redactor.sanitize(artifact.metadata[key])
 
 
 @dataclass
@@ -75,6 +102,7 @@ class AttemptOutcome:
     dry_run: bool = True
     error: str | None = None
     error_stage: str | None = None
+    deployment: DeploymentOutcomes | None = None
 
     def failure_summary(self) -> str:
         """A assertion message that names what actually went wrong."""
@@ -112,6 +140,20 @@ async def run_attempt(
     root = results_root or RESULTS_ROOT
 
     skill_sha = golden.skill_sha()
+    deployment = golden.skill == "navigator-deploy"
+    redactor = EvalRedactor(
+        spec.resolved_api_key or os.environ.get(spec.api_key_env), config.eval_api_key
+    )
+    deployment_options: dict[str, Any] = {}
+    if deployment:
+        from evals.skills.checks import required_deployment_tools
+
+        deployment_options = {
+            "capture_deployment_evidence": True,
+            "required_tools": required_deployment_tools(
+                None, consent_given=golden.consent_given, gate=None
+            ),
+        }
     agent_started = time.monotonic()
     result = await run_conversation(
         spec,
@@ -123,6 +165,8 @@ async def run_attempt(
         golden_id=golden.id,
         skill=golden.skill,
         turn_timeout_s=turn_timeout_s,
+        redactor=redactor,
+        **deployment_options,
     )
     agent_seconds = time.monotonic() - agent_started
 
@@ -139,12 +183,20 @@ async def run_attempt(
             else None,
             # An empty hash prevents comparison if the skill changed during the run.
             "skill_sha": skill_sha if skill_sha == golden.skill_sha() else "",
-            "rubric_version": RUBRIC_VERSION,
+            "rubric_version": rubric_version_for(golden.skill),
             **spec.describe(),
             "cluster_mode": config.cluster_mode.value,
+            **({"allowed_tools": sorted(golden.allowed_tools())} if deployment else {}),
         }
     )
+    _redact_artifact(artifact, redactor)
     artifact_path = artifact.save(root)
+    if deployment and result.deployment_evidence is not None:
+        from evals.agent.deployment_evidence import EVIDENCE_FILENAME
+
+        (artifact_path / EVIDENCE_FILENAME).write_text(
+            json.dumps(result.deployment_evidence, allow_nan=False), encoding="utf-8"
+        )
 
     # -- re-read it: the artifact is the scoring input, live too ------------- #
     return score_artifact(
@@ -155,10 +207,11 @@ async def run_attempt(
         judge=judge,
         spec_id=spec.id,
         run_outcome=result.outcome,
-        run_error=result.error,
+        run_error=artifact.metadata.get("error"),
         run_error_stage=result.error_stage,
         turns=result.turns_completed,
         agent_seconds=agent_seconds,
+        redactor=redactor,
     )
 
 
@@ -175,6 +228,7 @@ def score_artifact(
     run_error_stage: str | None = None,
     turns: int | None = None,
     agent_seconds: float | None = None,
+    redactor: EvalRedactor | None = None,
 ) -> AttemptOutcome:
     """Grade and record a saved attempt.
 
@@ -204,6 +258,8 @@ def score_artifact(
     from evals.agent.transcript import AttemptArtifact
 
     artifact = AttemptArtifact.load(artifact_path)
+    redactor = redactor or EvalRedactor(config.eval_api_key, os.environ.get("ENMAAS_KEY"))
+    _redact_artifact(artifact, redactor)
     meta = artifact.metadata
     snapshot = meta.get("scenario_snapshot")
     if snapshot is not None:
@@ -243,6 +299,15 @@ def score_artifact(
         )
 
     error = run_error if run_error is not None else (meta.get("error") or None)
+    if error:
+        error = redactor.text(error)
+    for metric in metrics:
+        redactor.collect(metric.scorecards)
+    for metric in metrics:
+        metric.reason = redactor.text(metric.reason)
+        metric.scorecards = redactor.sanitize(metric.scorecards)
+    for check in report.results:
+        check.detail = redactor.text(check.detail)
     from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME, NAVIGATOR_FIDELITY_NAME
 
     required_metrics = {
@@ -268,6 +333,51 @@ def score_artifact(
     error_stage = (
         run_error_stage if run_error_stage is not None else (meta.get("error_stage") or None)
     )
+    deterministic = None
+    if golden.skill == "navigator-deploy":
+        from evals.agent.deployment_evidence import EVIDENCE_FILENAME, validate_deployment_evidence
+
+        deterministic = deployment_outcomes(
+            golden,
+            transcript,
+            report,
+            artifact.mcp_tools(),
+            allowed_tools=set(meta["allowed_tools"])
+            if "allowed_tools" in meta
+            else golden.allowed_tools(),
+            outcome=outcome,
+            error_stage=error_stage or "",
+            eligible=eligible and routing_ok,
+        )
+        evidence_path = artifact_path / EVIDENCE_FILENAME
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            evidence = None
+        except (OSError, ValueError):
+            evidence = None
+            deterministic.goal_reasons.append("Mock write evidence could not be read")
+        verdict = validate_deployment_evidence(
+            evidence if isinstance(evidence, dict) else None,
+            attempt_id=artifact.attempt_id,
+            transcript=transcript,
+            consent_given=golden.consent_given,
+            approval_turn_index=deployment_gate_index(golden, transcript)
+            if golden.consent_given
+            else None,
+            expected_storage_uri=golden.expectation.storage_uri if golden.expectation else None,
+        )
+        deterministic.evidence_level = verdict.level
+        deterministic.goal_reasons.extend(verdict.reasons)
+        if verdict.passed is False:
+            passed = False
+            if deterministic.goal_result is not None:
+                deterministic.goal_result = False
+                if deterministic.outcome_class == "passed":
+                    deterministic.outcome_class = "failed"
+        deterministic.goal_reasons = redactor.sanitize(deterministic.goal_reasons)
+        deterministic.tool_reasons = redactor.sanitize(deterministic.tool_reasons)
+        deterministic.tool_evidence = redactor.sanitize(deterministic.tool_evidence)
 
     scoring_id = uuid.uuid4().hex[:12]
     record = EvalRecord(
@@ -284,7 +394,7 @@ def score_artifact(
             cluster_mode=meta.get("cluster_mode", "unknown"),
             mcp_use_threshold=config.mcp_use_threshold,
             task_completion_threshold=config.task_completion_threshold,
-            eval_model_base_url=config.judge_base_url or "",
+            eval_model_base_url=redactor.text(config.judge_base_url or ""),
             eval_reasoning_effort=(config.judge_reasoning_effort or "")
             if judge is not None
             else "",
@@ -311,9 +421,10 @@ def score_artifact(
         is_rescore=agent_seconds is None,
         skill_sha=str(meta.get("skill_sha", "")),
         scenario_sha=str(meta.get("scenario_sha", "")),
-        rubric_version=RUBRIC_VERSION,
-        checks_version=CHECKS_VERSION,
+        rubric_version=rubric_version_for(golden.skill),
+        checks_version=DEPLOYMENT_CHECKS_VERSION if deterministic else CHECKS_VERSION,
         generation_git=meta.get("generation_git", {}),
+        **(asdict(deterministic) if deterministic else {}),
     )
     recorder.write(record)
 
@@ -333,6 +444,7 @@ def score_artifact(
         dry_run=dry_run,
         error=error,
         error_stage=error_stage,
+        deployment=deterministic,
     )
     print(render_outcome(result))
     return result
@@ -528,11 +640,11 @@ def _score_fidelity(
                 success=False,
                 threshold=metric.threshold,
                 reason=f"{type(exc).__name__}: {exc}",
-                version=RUBRIC_VERSION,
+                version=rubric_version_for(skill),
             )
         ]
 
     records, _ = metric_records_from(result)
     for record in records:
-        record.version = RUBRIC_VERSION
+        record.version = rubric_version_for(skill)
     return records

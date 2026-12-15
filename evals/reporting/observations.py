@@ -58,7 +58,7 @@ def _tool_error(content: Any) -> bool:
 
 
 def read_agent_observations(
-    record: EvalRecord, artifacts_root: Path | None = None
+    record: EvalRecord, artifacts_root: Path | None = None, *, input_paths: set[Path] | None = None
 ) -> AgentObservations:
     """Missing artifacts or incomplete usage stay unavailable, never zero-filled.
 
@@ -92,6 +92,10 @@ def read_agent_observations(
             for candidate in (path, path / "artifact.json", path / "messages.json")
         ):
             raise ValueError("Artifact path escapes root")
+    if input_paths is not None:
+        input_paths.update(
+            path / name for name in ("artifact.json", "messages.json", "deployment_evidence.json")
+        )
     try:
         raw = (path / "artifact.json").read_bytes()
         artifact = json.loads(raw)

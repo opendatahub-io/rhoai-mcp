@@ -20,16 +20,31 @@ Lifecycle rules this module exists to enforce:
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
+from evals.agent.redaction import EvalRedactor
 from evals.agent.tracing import TracingSession, content, mark_error
-from evals.agent.transcript import AgentTranscript, AttemptArtifact, from_pydantic_ai
+from evals.agent.transcript import (
+    AgentTranscript,
+    AttemptArtifact,
+    from_pydantic_ai,
+    normalize_tool_name,
+)
+from rhoai_mcp.mock_k8s.evidence import (
+    CALL_METADATA_KEY,
+    CAPTURE_ATTEMPT_ENV,
+    CAPTURE_PATH_ENV,
+    COMPLETE_METADATA_KEY,
+    digest,
+)
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -78,6 +93,7 @@ class ConversationResult:
     trace_session_id: str = ""
     final_output: str = ""
     task: str = ""
+    deployment_evidence: dict[str, Any] | None = None
 
     def transcript(self) -> AgentTranscript:
         """Adapt the captured history to the shared contract."""
@@ -144,6 +160,7 @@ def build_agent(
     *,
     skills_dir: str = DEFAULT_SKILLS_DIR,
     mock_cluster: bool = True,
+    mock_evidence: tuple[Path, str] | None = None,
 ) -> tuple[Any, Any]:
     """Construct the agent and return it with its MCP toolset.
 
@@ -167,7 +184,14 @@ def build_agent(
         if mock_cluster
         else {**os.environ, "RHOAI_MCP_MOCK_CLUSTER": "false"}
     )
-    toolset = MCPToolset(StdioTransport(command="uv", args=args, env=env, cwd=str(REPO_ROOT)))
+    kwargs: dict[str, Any] = {}
+    if mock_cluster and mock_evidence is not None:
+        capture_path, attempt_id = mock_evidence
+        env.update({CAPTURE_PATH_ENV: str(capture_path), CAPTURE_ATTEMPT_ENV: attempt_id})
+        kwargs["process_tool_call"] = _correlate_tool_call
+    toolset = MCPToolset(
+        StdioTransport(command="uv", args=args, env=env, cwd=str(REPO_ROOT)), **kwargs
+    )
     agent = Agent(
         model=spec.build(),
         instructions=(
@@ -186,6 +210,11 @@ def build_agent(
     return agent, toolset
 
 
+async def _correlate_tool_call(ctx: Any, call_tool: Any, name: str, args: dict[str, Any]) -> Any:
+    metadata = {CALL_METADATA_KEY: digest(ctx.tool_call_id)} if ctx.tool_call_id else None
+    return await call_tool(name, args, metadata=metadata)
+
+
 async def run_conversation(
     spec: AgentModelSpec,
     script: Sequence[ScriptedTurn | str],
@@ -201,6 +230,9 @@ async def run_conversation(
     tracing: TracingSession | None = None,
     golden_id: str = "",
     skill: str = "",
+    capture_deployment_evidence: bool = False,
+    required_tools: set[str] | None = None,
+    redactor: EvalRedactor | None = None,
 ) -> ConversationResult:
     """Run a scripted conversation and capture everything needed to score it.
 
@@ -216,6 +248,8 @@ async def run_conversation(
         tool_calls_limit: Maximum tool calls per turn.
         turn_timeout_s: Per-turn wall-clock budget.
         on_turn: Optional hook invoked after each completed turn.
+        capture_deployment_evidence: Capture independent writes in mock stdio.
+        required_tools: Required tool names to check before running the script.
 
     Returns:
         A :class:`ConversationResult`. Never raises for model or checkpoint
@@ -225,6 +259,7 @@ async def run_conversation(
 
     from pydantic_ai import capture_run_messages
     from pydantic_ai.exceptions import UsageLimitExceeded
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
     from pydantic_ai.usage import UsageLimits
 
     turns = [ScriptedTurn(prompt=t) if isinstance(t, str) else t for t in script]
@@ -235,6 +270,7 @@ async def run_conversation(
         task=turns[0].prompt if turns else "",
     )
     tracing = tracing or TracingSession()
+    redactor = redactor or EvalRedactor(spec.resolved_api_key or os.environ.get(spec.api_key_env))
     trace_attrs = {
         "rhoai.run_id": run_id,
         "rhoai.attempt_id": result.attempt_id,
@@ -247,14 +283,25 @@ async def run_conversation(
     trace_attrs.update({f"mlflow.traceTag.{key}": value for key, value in trace_attrs.items()})
     limits = UsageLimits(request_limit=request_limit, tool_calls_limit=tool_calls_limit)
     started = time.monotonic()
+    evidence_dir: TemporaryDirectory[str] | None = None
+    evidence_path: Path | None = None
+    evidence_finished = False
 
     try:
+        evidence_options: dict[str, Any] = {}
+        if capture_deployment_evidence and mock_cluster:
+            evidence_dir = TemporaryDirectory(prefix="rhoai-eval-evidence-")
+            evidence_path = Path(evidence_dir.name) / "events.jsonl"
+            evidence_options["mock_evidence"] = (evidence_path, result.attempt_id)
         agent, toolset = build_agent(
             spec,
             skills_dir=skills_dir,
             mock_cluster=mock_cluster,
+            **evidence_options,
         )
     except Exception as exc:  # noqa: BLE001 - setup failure is a harness error
+        if evidence_dir is not None:
+            evidence_dir.cleanup()
         result.outcome = OUTCOME_HARNESS_ERROR
         result.error_stage = "agent_build"
         result.error = f"{type(exc).__name__}: {exc}"
@@ -262,7 +309,7 @@ async def run_conversation(
         with tracing.span(
             attempt_id=result.attempt_id, name="eval.setup", attributes=trace_attrs
         ) as span:
-            mark_error(span, result.error)
+            mark_error(span, redactor.text(result.error))
         result.trace_session_id = result.attempt_id if tracing.provider is not None else ""
         return result
 
@@ -277,6 +324,14 @@ async def run_conversation(
                 result.outcome = OUTCOME_HARNESS_ERROR
                 result.error_stage = "tool_schema_fetch"
                 result.error = f"{type(exc).__name__}: {exc}"
+                return result
+            missing_tools = (required_tools or set()) - {
+                normalize_tool_name(tool.name) for tool in result.tool_schemas
+            }
+            if missing_tools:
+                result.outcome = OUTCOME_HARNESS_ERROR
+                result.error_stage = "required_tools"
+                result.error = f"Required tools unavailable: {', '.join(sorted(missing_tools))}"
                 return result
 
             for index, turn in enumerate(turns):
@@ -302,7 +357,7 @@ async def run_conversation(
                         attributes={
                             **trace_attrs,
                             "rhoai.turn_index": index,
-                            "mlflow.spanInputs": content(turn.prompt, "user"),
+                            "mlflow.spanInputs": content(redactor.text(turn.prompt), "user"),
                         },
                     ) as span,
                     capture_run_messages() as captured,
@@ -327,14 +382,22 @@ async def run_conversation(
                         result.outcome = OUTCOME_MODEL_FAILURE
                         result.error_stage = f"usage_limit:{index}"
                         result.error = str(exc)
-                        mark_error(span, result.error)
+                        if span is not None:
+                            redactor.collect(
+                                ModelMessagesTypeAdapter.dump_python(history, mode="json")
+                            )
+                            mark_error(span, redactor.text(result.error))
                         break
                     except Exception as exc:  # noqa: BLE001
                         history = _extend(history, captured)
                         result.outcome = OUTCOME_MODEL_FAILURE
                         result.error_stage = f"model_error:{index}"
                         result.error = f"{type(exc).__name__}: {exc}"
-                        mark_error(span, result.error)
+                        if span is not None:
+                            redactor.collect(
+                                ModelMessagesTypeAdapter.dump_python(history, mode="json")
+                            )
+                            mark_error(span, redactor.text(result.error))
                         break
 
                     # Cumulative history; never concatenate successive snapshots.
@@ -342,25 +405,59 @@ async def run_conversation(
                     result.final_output = str(run.output or "")
                     result.turns_completed = index + 1
                     if span is not None:
+                        redactor.collect(ModelMessagesTypeAdapter.dump_python(history, mode="json"))
                         span.set_attribute(
-                            "mlflow.spanOutputs", content(result.final_output, "assistant")
+                            "mlflow.spanOutputs",
+                            content(redactor.text(result.final_output), "assistant"),
                         )
 
                 if on_turn is not None:
                     await on_turn(index, from_pydantic_ai(history, task=result.task))
+
+            if evidence_path is not None:
+                try:
+                    from mcp.types import PaginatedRequestParams
+
+                    # Bypass the toolset cache to get a terminal marker from the
+                    # child while the same session is still available.
+                    async with asyncio.timeout(10):
+                        await toolset.client.session.list_tools(
+                            params=PaginatedRequestParams(_meta={COMPLETE_METADATA_KEY: True})
+                        )
+                    evidence_finished = True
+                except Exception:  # noqa: BLE001 - a missing marker is unavailable evidence
+                    pass
 
     except Exception as exc:  # noqa: BLE001 - connection/teardown failure
         result.outcome = OUTCOME_HARNESS_ERROR
         result.error_stage = result.error_stage or "mcp_session"
         result.error = f"{type(exc).__name__}: {exc}"
     finally:
+        if evidence_dir is not None and evidence_path is not None:
+            try:
+                events = [
+                    json.loads(line)
+                    for line in evidence_path.read_text(encoding="utf-8").splitlines()
+                ]
+                if events:
+                    from evals.agent.deployment_evidence import schema_provenance
+
+                    result.deployment_evidence = {
+                        "complete": evidence_finished and events[-1]["operation"] == "complete",
+                        "events": events,
+                        "schemas": schema_provenance(),
+                    }
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            finally:
+                evidence_dir.cleanup()
         result.messages = history
         result.elapsed_s = time.monotonic() - started
         if result.turns_completed == 0 and result.outcome == OUTCOME_HARNESS_ERROR:
             with tracing.span(
                 attempt_id=result.attempt_id, name="eval.setup", attributes=trace_attrs
             ) as span:
-                mark_error(span, result.error or "setup failed")
+                mark_error(span, redactor.text(result.error or "setup failed"))
         if tracing.provider is not None and (result.turns_completed or result.error_stage):
             result.trace_session_id = result.attempt_id
 

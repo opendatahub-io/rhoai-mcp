@@ -1,0 +1,230 @@
+"""Build a reproducible Model Recommendation evaluation card."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from evals.agent.models import DEFAULT_SPEC_IDS, get_spec
+from evals.reporting.deployment_card import OPTIONAL_MODEL, _total_tokens, _verdict
+from evals.reporting.formatting import format_table
+from evals.reporting.skill_comparison import SkillComparison, _metric, _quality_metrics
+
+SCENARIOS = {
+    "navigator-happy-path": "Complete requirements",
+    "navigator-vague-requirements": "Vague requirements",
+}
+
+
+class RecommendationAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    attempt_id: str
+    scoring_id: str
+    run_id: str
+    outcome: str
+    routing: bool | None
+    hard_checks: bool | None
+    reasons: list[str]
+    mcp_use: float | None = Field(ge=0, le=1)
+    completion: float | None = Field(ge=0, le=1)
+    fidelity: float | None = Field(ge=0, le=1)
+    judged_overall: bool | None
+    agent_seconds: float | None = Field(ge=0)
+    scoring_seconds: float | None = Field(ge=0)
+    input_tokens: int | None = Field(ge=0)
+    output_tokens: int | None = Field(ge=0)
+    total_tokens: int | None = Field(ge=0)
+    evalhub: dict[str, str | int] | None = None
+
+    @model_validator(mode="after")
+    def validate_tokens(self) -> RecommendationAttempt:
+        if self.total_tokens != _total_tokens(self.input_tokens, self.output_tokens):
+            raise ValueError("Total tokens must match measured input and output tokens")
+        return self
+
+
+class RecommendationCell(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    model: str
+    target: str
+    scenario: str
+    self_judged: bool | None
+    attempts: list[RecommendationAttempt]
+
+
+class RecommendationCard(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    schema_version: Literal[1] = 1
+    skill: Literal["navigator"] = "navigator"
+    scope: Literal["Tech Preview"] = "Tech Preview"
+    harness: Literal["standalone", "evalhub"]
+    gateways: list[str]
+    configuration: dict[str, Any]
+    cells: list[RecommendationCell]
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> RecommendationCard:
+        models = {cell.model for cell in self.cells}
+        expected = set(DEFAULT_SPEC_IDS) | (models & {OPTIONAL_MODEL})
+        pairs = {(cell.model, cell.scenario) for cell in self.cells}
+        if pairs != {(model, golden) for model in expected for golden in SCENARIOS} or len(
+            pairs
+        ) != len(self.cells):
+            raise ValueError("Card requires one cell per roster model and scenario")
+        attempts = [attempt.attempt_id for cell in self.cells for attempt in cell.attempts]
+        if len(attempts) != len(set(attempts)):
+            raise ValueError("Card contains duplicate attempt identities")
+        return self
+
+
+def build_recommendation_card(
+    report: SkillComparison, *, harness: Literal["standalone", "evalhub"], include_deepseek: bool
+) -> RecommendationCard:
+    if report.configuration["skill"] != "navigator":
+        raise ValueError("Select --skill navigator to build the Recommendation card")
+    profiles = [get_spec(profile) for profile in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL)]
+    aliases = {alias: spec.id for spec in profiles for alias in (spec.model_name, spec.id)}
+    metric_names = _quality_metrics("navigator")
+    grouped: dict[tuple[str, str], list[RecommendationAttempt]] = {}
+    gateways = set()
+    for row in report.attempts:
+        record = row.record
+        model = record.environment.agent_model
+        if model not in aliases or record.golden_id not in SCENARIOS:
+            raise ValueError(
+                f"Attempt {record.attempt_id} is outside the Recommendation card roster"
+            )
+        if host := urlsplit(row.observations.metadata.get("base_url") or "").hostname:
+            gateways.add(host)
+        scores = {key: _metric(record, name) for key, name in metric_names.items()}
+        judged = not record.dry_run and all(score is not None for score in scores.values())
+        reasons = [
+            f"{check.name}: {check.detail}" for check in record.checks if check.status == "fail"
+        ]
+        if record.error_stage:
+            reasons.append(record.error_stage)
+        attempt = RecommendationAttempt(
+            attempt_id=record.attempt_id,
+            scoring_id=record.scoring_id,
+            run_id=record.run_id,
+            outcome=record.outcome,
+            routing=row.routing_ok,
+            hard_checks=row.hard_checks_ok,
+            reasons=reasons,
+            mcp_use=scores["tool_use"],
+            completion=scores["completion"],
+            fidelity=scores["fitness"],
+            judged_overall=record.passed if judged else None,
+            agent_seconds=row.agent_seconds,
+            scoring_seconds=row.scoring_seconds if not record.dry_run else None,
+            input_tokens=row.observations.input_tokens,
+            output_tokens=row.observations.output_tokens,
+            total_tokens=_total_tokens(
+                row.observations.input_tokens, row.observations.output_tokens
+            ),
+            evalhub=record.evalhub,
+        )
+        grouped.setdefault((aliases[model], record.golden_id), []).append(attempt)
+    judge_model = report.configuration["judge_model"]
+    return RecommendationCard(
+        harness=harness,
+        configuration=report.configuration,
+        gateways=sorted(gateways),
+        cells=[
+            RecommendationCell(
+                model=spec.id,
+                target=spec.model_name,
+                scenario=golden,
+                self_judged=spec.model_name == judge_model if judge_model else None,
+                attempts=grouped.get((spec.id, golden), []),
+            )
+            for spec in profiles
+            if spec.id != OPTIONAL_MODEL
+            or include_deepseek
+            or any(model == spec.id for model, _ in grouped)
+            for golden in SCENARIOS
+        ],
+    )
+
+
+def render_recommendation_card(card: RecommendationCard) -> str:
+    """Render from validated JSON alone."""
+    grid = {(cell.model, cell.scenario): cell for cell in card.cells}
+    rows = []
+    for model in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL):
+        cells = [grid[(model, golden)] for golden in SCENARIOS if (model, golden) in grid]
+        if cells:
+            rows.append(
+                [
+                    cells[0].target,
+                    *(
+                        " / ".join(f"{_verdict(a.judged_overall)} overall" for a in cell.attempts)
+                        if cell.attempts
+                        else "Incomplete (no attempt)"
+                        for cell in cells
+                    ),
+                ]
+            )
+    judge = card.configuration.get("judge_model") or "unavailable"
+    lines = [
+        "# Model Recommendation evaluation card",
+        "",
+        f"{card.scope} · {card.harness} · `/{card.skill}`",
+        "",
+        f"Judge {judge}. Agent gateways: {', '.join(card.gateways) or 'unavailable'}.",
+        "",
+        "Complete requirements and vague requirements evaluate model recommendation and handoff. "
+        "Routing and deterministic checks are reported separately from judged scores.",
+        "",
+        format_table(["Model", *SCENARIOS.values()], rows, ["l", "l", "l"], fmt="markdown"),
+        "",
+        "## Attempts",
+        "",
+    ]
+    for cell in card.cells:
+        lines.extend([f"### {cell.target} · {SCENARIOS[cell.scenario]}", ""])
+        if cell.self_judged:
+            lines.extend(["The target model also served as judge.", ""])
+        if not cell.attempts:
+            lines.extend(["Incomplete. No attempt in the selected cohort.", ""])
+        for a in cell.attempts:
+            seconds = [
+                f"{v:.2f}s" if v is not None else "unavailable"
+                for v in (a.agent_seconds, a.scoring_seconds)
+            ]
+            tokens = [
+                str(v) if v is not None else "unavailable"
+                for v in (a.input_tokens, a.output_tokens, a.total_tokens)
+            ]
+            scores = [
+                f"{v:.3f}" if v is not None else "unavailable"
+                for v in (a.mcp_use, a.completion, a.fidelity)
+            ]
+            lineage = ", ".join(
+                f"{label} `{a.evalhub[key]}`"
+                for key, label in (
+                    ("job_id", "job"),
+                    ("benchmark_id", "benchmark"),
+                    ("mlflow_run_id", "MLflow run"),
+                    ("skill_run_id", "Skill run"),
+                )
+                if a.evalhub and key in a.evalhub
+            )
+            lines.extend(
+                [
+                    f"- `{a.attempt_id}` · {a.outcome}",
+                    f"  - Routing {_verdict(a.routing)}, hard checks {_verdict(a.hard_checks)}",
+                    f"  - Agent time {seconds[0]}, scoring time {seconds[1]}",
+                    f"  - Input {tokens[0]}, output {tokens[1]}, total {tokens[2]} tokens",
+                    f"  - MCP Use {scores[0]}, Completion {scores[1]}, fidelity {scores[2]}, judged overall {_verdict(a.judged_overall)}",
+                    *([f"  - EvalHub lineage {lineage}"] if lineage else []),
+                    *[f"  - {reason}" for reason in a.reasons],
+                    "",
+                ]
+            )
+    return "\n".join(lines).rstrip()

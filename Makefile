@@ -19,6 +19,10 @@ KUBECONFIG ?= $(HOME)/.kube/config
 LOG_LEVEL ?= INFO
 MLFLOW_DB ?= .mlflow/mlflow.db
 MLFLOW_PORT ?= 5000
+SKILL ?= navigator
+SKILL_TEST_navigator := evals/skills/test_navigator.py
+SKILL_TEST_navigator-deploy := evals/skills/test_navigator_deploy.py
+SELECTED_SKILL = $(if $(SKILL_TEST_$(SKILL)),$(SKILL),$(error Unsupported SKILL '$(SKILL)'. Use navigator or navigator-deploy))
 
 # Disable DeepEval telemetry for all Makefile recipes unless explicitly overridden.
 export DEEPEVAL_TELEMETRY_OPT_OUT ?= YES
@@ -187,8 +191,8 @@ endif
 eval-report: ## Show latest eval run summary
 	uv run --group eval python -m evals.reporting.cli summary
 
-eval-compare: ## Compare eval scores across providers/models
-	uv run --group eval python -m evals.reporting.cli compare $(ARGS)
+eval-compare: ## Compare eval scores across providers/models (SKILL=navigator or navigator-deploy)
+	uv run --group eval python -m evals.reporting.cli compare --skill "$(SELECTED_SKILL)" $(ARGS)
 
 eval-trend: ## Show eval score trends over time
 	uv run --group eval python -m evals.reporting.cli trend
@@ -202,11 +206,11 @@ eval-mlflow: ## Start local MLflow with a persistent SQLite database
 	uvx --from 'mlflow==3.17.*' mlflow server --host 127.0.0.1 --port $(MLFLOW_PORT) \
 		--backend-store-uri "sqlite:///$(MLFLOW_DB)" --artifacts-destination "$(CURDIR)/.mlflow/artifacts"
 
-eval-skills: ## Run both skill suites with deterministic checks
-	uv run --group skill-eval pytest evals/skills -v -s --reruns 0
+eval-skills: ## Run skill evaluations with deterministic checks (SKILL=navigator or navigator-deploy)
+	RHOAI_EVAL_SKILL_JUDGE=0 uv run --group skill-eval pytest $(SKILL_TEST_$(SELECTED_SKILL)) -v -s --reruns 0
 
-eval-skills-judge: ## Run both skill suites with the judge
-	RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest evals/skills -v -s --reruns 0
+eval-skills-judge: ## Run skill evaluations with the judge (SKILL=navigator or navigator-deploy)
+	RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest $(SKILL_TEST_$(SELECTED_SKILL)) -v -s --reruns 0
 
 eval-rescore: ## Re-evaluate a saved attempt (ARGS="--attempt <id> [--judge]")
 	uv run --group skill-eval python -m evals.skills.rescore $(ARGS)

@@ -213,6 +213,31 @@ def test_early_recommendation_fails_ordering_but_still_supplies_capacity(
         assert "expected_qps: expected 0.13, got '0.067'" in workload.detail
 
 
+@pytest.mark.parametrize("model_id", [MODEL_ID, "example/wrong-model"])
+@pytest.mark.parametrize("initial_replicas", [1, 2])
+def test_deployment_review_accepts_customer_facing_labels(
+    model_id: str, initial_replicas: int
+) -> None:
+    messages = workflow(deploy=True)
+    review = messages[-4].parts[0]
+    review.content = (
+        review.content.replace(
+            f"| Model | Llama 3.1 8B (`{MODEL_ID}`) |",
+            f"| Model | Llama 3.1 8B |\n| Model ID | `{model_id}` |",
+        )
+        .replace("| GPUs | 1 × A100-80 |", "| GPU per replica | 1× NVIDIA A100 80GB |")
+        .replace(
+            "| Replicas | 1 |",
+            f"| Initial replicas | {initial_replicas} |\n| Maximum replicas | 2 |",
+        )
+    )
+    report = grade(messages, deploy=True)
+    expected = set()
+    if model_id != MODEL_ID or initial_replicas != 1:
+        expected.add("deploy_execution_agrees_with_reviewed_plan")
+    assert failures(report) == expected
+
+
 @pytest.mark.parametrize("marker", ["**", "__"])
 @pytest.mark.parametrize("mutation", ["none", "qps", "model", "gpu"])
 def test_bold_rows_preserve_selection_and_workload_checks(marker: str, mutation: str) -> None:

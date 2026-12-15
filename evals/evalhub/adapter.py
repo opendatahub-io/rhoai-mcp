@@ -30,7 +30,8 @@ from evalhub.adapter.mlflow import MlflowFileArtifact
 from evalhub.models.api import PrimaryScore
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from evals.agent.models import AgentModelSpec
+from evals.agent.models import SPECS, AgentModelSpec
+from evals.agent.redaction import EvalRedactor
 from evals.agent.runner import OUTCOME_HARNESS_ERROR
 from evals.agent.tracing import otlp_endpoint, setup_tracing
 from evals.config import ClusterMode, LLMProvider
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 CHECKS_PASS_RATE = "checks_pass_rate"
 JUDGED_PASS_RATE = "judged_pass_rate"
+GOAL_PASS_RATE = "goal_pass_rate"
+TOOL_PASS_RATE = "tool_pass_rate"
 
 
 class Parameters(BaseModel):
@@ -79,13 +82,27 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
         )
 
     target_key = resolve_model_credentials().api_key
+    profile = (
+        next(
+            (
+                profile
+                for profile in SPECS.values()
+                if (profile.model_name, profile.base_url, profile.api)
+                == (spec.model.name, spec.model.url, params.agent_api)
+            ),
+            None,
+        )
+        if spec.benchmark_id == "navigator-deploy"
+        else None
+    )
     agent = AgentModelSpec(
         id=spec.model.name,
         model_name=spec.model.name,
         base_url=spec.model.url,
         api_key_env="",
         api=params.agent_api,
-        extra_settings=dict(params.extra_settings),
+        temperature=profile.temperature if profile else None,
+        extra_settings={**(profile.extra_settings if profile else {}), **params.extra_settings},
         resolved_api_key=target_key or "local",
         anthropic_bearer_auth=bool(target_key and target_key.endswith(":ref")),
     )
@@ -102,7 +119,13 @@ def _connections(spec: JobSpec, params: Parameters) -> tuple[AgentModelSpec, Ski
     config.eval_model = params.judge_model.strip()
     config.eval_model_base_url = judge_url or spec.model.url
     config.eval_api_key = judge_key or target_key or "local"
-    return agent, config, create_judge_llm(config)
+    try:
+        judge = create_judge_llm(config)
+    except Exception as exc:
+        error = _safe_error(exc, EvalRedactor(target_key, judge_key))
+    else:
+        return agent, config, judge
+    raise error
 
 
 async def _attempts(
@@ -118,21 +141,31 @@ async def _attempts(
     trace_exporter: MlflowTraceExporter | None,
 ) -> None:
     tracing = setup_tracing(exporter=trace_exporter)
+    first_error = None
     try:
         for golden in goldens:
-            outcome = await run_attempt(
-                golden,
-                model,
-                config=config,
-                recorder=recorder,
-                judge=judge,
-                results_root=root,
-                tracing=tracing,
-                turn_timeout_s=turn_timeout_s,
-            )
-            attempts.append(outcome)
-            if outcome.outcome == OUTCOME_HARNESS_ERROR:
-                raise RuntimeError(f"Skill harness failed during {outcome.error_stage}")
+            try:
+                outcome = await run_attempt(
+                    golden,
+                    model,
+                    config=config,
+                    recorder=recorder,
+                    judge=judge,
+                    results_root=root,
+                    tracing=tracing,
+                    turn_timeout_s=turn_timeout_s,
+                )
+                attempts.append(outcome)
+                if outcome.outcome == OUTCOME_HARNESS_ERROR:
+                    raise RuntimeError(f"Skill harness failed during {outcome.error_stage}")
+            except Exception as exc:
+                if golden.skill != "navigator-deploy":
+                    raise
+                # Keep the approved and decline branches independently reportable.
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
     finally:
         tracing.shutdown()
 
@@ -141,13 +174,26 @@ def _phase(callbacks: JobCallbacks, phase: JobPhase) -> None:
     callbacks.report_status(JobStatusUpdate(status=JobStatus.RUNNING, phase=phase))
 
 
-def _failed(callbacks: JobCallbacks, code: str, error: Exception) -> None:
+def _safe_error(error: Exception, redactor: EvalRedactor) -> Exception:
+    original = str(error)
+    message = redactor.text(original)
+    return error if message == original else RuntimeError(message)
+
+
+def _failed(
+    callbacks: JobCallbacks, code: str, error: Exception, redactor: EvalRedactor | None = None
+) -> Exception:
+    redactor = redactor or EvalRedactor(
+        os.environ.get("ENMAAS_KEY"), os.environ.get("MLFLOW_TRACKING_TOKEN")
+    )
+    safe_error = _safe_error(error, redactor)
     callbacks.report_status(
         JobStatusUpdate(
             status=JobStatus.FAILED,
-            error_message=MessageInfo(message=str(error), message_code=code),
+            error_message=MessageInfo(message=str(safe_error), message_code=code),
         )
     )
+    return safe_error
 
 
 def _persist(
@@ -188,8 +234,7 @@ def _persist(
                 OCIArtifactSpec(files_path=root, coordinates=spec.exports.oci.coordinates)
             )
         except Exception as exc:
-            _failed(callbacks, "skill_eval_oci_export_failed", exc)
-            raise
+            raise _failed(callbacks, "skill_eval_oci_export_failed", exc) from None
 
 
 class SkillAdapter(FrameworkAdapter):
@@ -231,6 +276,7 @@ class SkillAdapter(FrameworkAdapter):
     ) -> JobResults:
         started = time.monotonic()
         _phase(callbacks, JobPhase.INITIALIZING)
+        setup_error = None
         try:
             os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
             configure_deepeval()
@@ -270,8 +316,9 @@ class SkillAdapter(FrameworkAdapter):
                 root,
             )
         except Exception as exc:
-            _failed(callbacks, "skill_eval_setup_failed", exc)
-            raise
+            setup_error = _failed(callbacks, "skill_eval_setup_failed", exc)
+        if setup_error is not None:
+            raise setup_error
 
         _phase(callbacks, JobPhase.RUNNING_EVALUATION)
         attempts: list[AttemptOutcome] = []
@@ -292,17 +339,47 @@ class SkillAdapter(FrameworkAdapter):
             )
         except Exception as exc:
             harness_error = exc
-            logger.exception("Skill harness failed; retaining attempt files in %s", root)
+            logger.error(
+                "Skill harness failed (%s); retaining attempt files in %s", type(exc).__name__, root
+            )
 
         _phase(callbacks, JobPhase.POST_PROCESSING)
         count = len(attempts)
-        scores = {}
+        scores: dict[str, float] = {}
         if harness_error is None:
             scores[CHECKS_PASS_RATE] = (
                 sum(a.eligible and a.routing_ok and a.report.passed for a in attempts) / count
             )
             if params.judge:
                 scores[JUDGED_PASS_RATE] = sum(a.passed for a in attempts) / count
+        additional_info: dict[str, Any] = {"skill_run_id": recorder.run_id}
+        if spec.benchmark_id == "navigator-deploy":
+            by_golden = {a.golden.id: a for a in attempts}
+            scenarios = []
+            for golden in goldens:
+                attempt = by_golden.get(golden.id)
+                verdict = attempt.deployment if attempt is not None else None
+                scenarios.append(
+                    {
+                        "golden_id": golden.id,
+                        "attempt_id": attempt.attempt_id if attempt is not None else None,
+                        "scoring_id": attempt.scoring_id if attempt is not None else None,
+                        "goal_result": verdict.goal_result if verdict is not None else None,
+                        "tool_result": verdict.tool_result if verdict is not None else None,
+                        "evidence_level": verdict.evidence_level if verdict is not None else None,
+                        "outcome_class": verdict.outcome_class if verdict is not None else None,
+                    }
+                )
+            additional_info["scenarios"] = scenarios
+            for name, attribute in (
+                (GOAL_PASS_RATE, "goal_result"),
+                (TOOL_PASS_RATE, "tool_result"),
+            ):
+                values = [scenario[attribute] for scenario in scenarios]
+                known = [value for value in values if value is not None]
+                additional_info[f"{attribute}_n"] = len(known)
+                if harness_error is None and known:
+                    scores[name] = sum(known) / len(known)
         results = JobResults(
             id=spec.id,
             benchmark_id=spec.benchmark_id,
@@ -316,11 +393,15 @@ class SkillAdapter(FrameworkAdapter):
             duration_seconds=time.monotonic() - started,
             primary_score=primary if scores else None,
             overall_score=scores.get(primary.metric),
-            additional_info={"skill_run_id": recorder.run_id},
+            additional_info=additional_info,
         )
         if harness_error is None or any(root.iterdir()):
             _persist(callbacks, results, spec, root, trace_exporter)
         if harness_error is not None:
-            _failed(callbacks, "skill_eval_harness_failed", harness_error)
-            raise harness_error
+            raise _failed(
+                callbacks,
+                "skill_eval_harness_failed",
+                harness_error,
+                EvalRedactor(model.resolved_api_key, config.eval_api_key),
+            ) from None
         return results

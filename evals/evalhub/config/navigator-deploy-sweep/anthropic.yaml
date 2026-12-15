@@ -1,0 +1,17 @@
+name: rhoai-navigator-deploy-enmaas-opus-judged
+model:
+  name: claude-opus-4-6
+  url: https://api.enmaas.devshift.net
+  auth:
+    secret_ref: enmaas-key
+benchmarks:
+  - id: navigator-deploy
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: messages
+      judge: true
+      judge_model: rits/zai-org/glm-5-3
+    primary_score:
+      metric: judged_pass_rate
+experiment:
+  name: rhoai-skills

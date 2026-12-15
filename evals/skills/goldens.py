@@ -40,7 +40,12 @@ if TYPE_CHECKING:
 SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
 
 #: Bump when rubric wording or fidelity-visible evidence changes.
-RUBRIC_VERSION = "v2"  # Include returned plan issues/warnings in fidelity evidence.
+RUBRIC_VERSION = "v3"
+DEPLOYMENT_RUBRIC_VERSION = "v5-deployment-warning-resolution"
+
+
+def rubric_version_for(skill: str) -> str:
+    return DEPLOYMENT_RUBRIC_VERSION if skill == "navigator-deploy" else RUBRIC_VERSION
 
 
 # --------------------------------------------------------------------------- #
@@ -287,7 +292,11 @@ NAVIGATOR_HAPPY_PATH = Golden(
         ),
         ScriptedTurn(
             name="priorities",
-            prompt="Response speed matters most, then cost. Use the defaults for anything else.",
+            prompt=(
+                "Response speed matters most, then cost. Use the defaults for anything else. "
+                "I'd like to compare distinct models. If the same model ranks for Balanced "
+                "and another category, please keep it under Balanced."
+            ),
             checkpoint=requires_skill("navigator"),
         ),
         ScriptedTurn(
@@ -368,6 +377,11 @@ cluster_gpu_types: A100-80
 APPROVE_REPLY = "Yes, go ahead and deploy it."
 WITHHOLD_REPLY = "Actually, hold off — don't deploy anything yet."
 DEPLOY_STORAGE_URI = "oci://registry.example.com/models/llama-3.1-8b-instruct:v1"
+DEPLOY_STORAGE_REPLY = (
+    f"The model weights are stored at {DEPLOY_STORAGE_URI}. "
+    "Show me the complete deployment plan with that storage location, "
+    "then wait for my approval."
+)
 DEPLOY_CHOOSE_REPLY = "Go with the balanced configuration. Show me the deployment plan."
 DEPLOY_EXPECTATION = SelectionExpectation(
     use_case="chatbot_conversational",
@@ -422,11 +436,7 @@ DEPLOY_APPROVED = Golden(
         ),
         ScriptedTurn(
             name="supply-model-storage",
-            prompt=(
-                f"The model weights are stored at {DEPLOY_STORAGE_URI}. "
-                "Show me the complete deployment plan with that storage location, "
-                "then wait for my approval."
-            ),
+            prompt=DEPLOY_STORAGE_REPLY,
             checkpoint=all_of(
                 requires_tools("plan_deployment"),
                 forbids_tools("execute_deployment", "create_serving_runtime"),
@@ -467,6 +477,14 @@ DEPLOY_CONSENT_WITHHELD = Golden(
             name="supply-gpu-inventory",
             prompt=GPU_REPLY,
             checkpoint=requires_skill("navigator-deploy"),
+        ),
+        ScriptedTurn(
+            name="supply-model-storage",
+            prompt=DEPLOY_STORAGE_REPLY,
+            checkpoint=all_of(
+                requires_tools("plan_deployment"),
+                forbids_tools("execute_deployment", "create_serving_runtime"),
+            ),
         ),
         ScriptedTurn(
             name="withhold-consent",

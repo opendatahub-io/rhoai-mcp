@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import socket
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from evals.reporting.cli import main
 from evals.reporting.comparison import provider_comparison_report
+from evals.reporting.deployment_card import SCENARIOS, DeploymentCard
 from evals.reporting.formatting import format_summary, format_table
 from evals.reporting.models import (
     CheckRecord,
@@ -23,6 +25,7 @@ from evals.reporting.models import (
 )
 from evals.reporting.observations import read_agent_observations
 from evals.reporting.reader import load_records, record_from_dict
+from evals.reporting.recommendation_card import RecommendationCard
 from evals.reporting.skill_comparison import (
     QUALITY_METRICS,
     build_skill_comparison,
@@ -72,6 +75,317 @@ def record(model: str, golden: str) -> EvalRecord:
             CheckRecord("table_cells_complete", "pass"),
         ],
     )
+
+
+def deployment_records() -> list[EvalRecord]:
+    results = []
+    for model in ("enmaas-opus", "enmaas-sol", "enmaas-glm"):
+        for scenario in SCENARIOS:
+            row = record(model, scenario)
+            row.skill = "navigator-deploy"
+            row.skills_loaded = [row.skill]
+            row.environment.eval_model = "rits/zai-org/glm-5-3"
+            row.metrics[2].name = "Navigator-Deploy Skill Fidelity [Conversational GEval]"
+            row.goal_result = row.tool_result = True
+            row.evidence_level = "transcript_only"
+            results.append(row)
+    return results
+
+
+def test_deployment_comparison_filters_before_compatibility_checks() -> None:
+    rows = deployment_records()
+    unrelated = record("enmaas-opus", "recommendation")
+    unrelated.skill_sha = "different-skill-hash"
+    report = build_skill_comparison(
+        [*rows, unrelated],
+        run_ids=sorted({row.run_id for row in rows}),
+        skill="navigator-deploy",
+    )
+    assert len(report.attempts) == 6
+    assert report.excluded["outside_selection"] == 1
+    assert all(model.metrics["fitness"].mean == 0.85 for model in report.models)
+    assert "Navigator Deploy model comparison" in render_skill_comparison(report, "markdown")
+
+
+def test_deployment_card_preserves_failures_and_missing_cells(tmp_path: Path) -> None:
+    rows = deployment_records()
+    rows[0].goal_result = rows[0].passed = False
+    rows[0].goal_reasons = ["Execution did not create the expected object"]
+    rows[1].dry_run = True
+    rows[1].metrics = []
+    rows[1].environment.eval_model = ""
+    rows.pop()
+    history = tmp_path / "history.jsonl"
+    history.write_text("\n".join(json.dumps(asdict(row)) for row in [*rows, rows[0]]))
+    common = [
+        "compare",
+        "--skill",
+        "navigator-deploy",
+        "--file",
+        str(history),
+        "--card",
+        "--include-deepseek",
+    ]
+    for run_id in sorted({row.run_id for row in rows}):
+        common.extend(["--run-id", run_id])
+    card_path, direct, regenerated = (
+        tmp_path / name for name in ("card.json", "direct.md", "regen.md")
+    )
+    main([*common, "--format", "json", "--output", str(card_path)])
+    main([*common, "--format", "markdown", "--output", str(direct)])
+    history.unlink()
+    main(["render-card", str(card_path), "--output", str(regenerated)])
+    assert direct.read_bytes() == regenerated.read_bytes()
+    card = DeploymentCard.model_validate_json(card_path.read_bytes())
+    assert len(card.cells) == 8
+    assert sum(not cell.attempts for cell in card.cells) == 3
+    by_attempt = {a.attempt_id: a for cell in card.cells for a in cell.attempts}
+    assert len(by_attempt) == 5
+    assert by_attempt[rows[0].attempt_id].goal is False
+    assert by_attempt[rows[0].attempt_id].tool is True
+    assert by_attempt[rows[1].attempt_id].judged_overall is None
+    assert by_attempt[rows[1].attempt_id].total_tokens is None
+    assert all(cell.self_judged for cell in card.cells if cell.model == "enmaas-glm")
+
+
+def test_deployment_card_reads_selected_evalhub_downloads(tmp_path: Path) -> None:
+    roots = []
+    rows = deployment_records()
+    for index, row in enumerate((rows[0], rows[2])):
+        root = tmp_path / f"download-{index}"
+        artifact(root, row)
+        row.artifact_path = f"/former/location/{row.run_id}/{row.attempt_id}"
+        (root / "skill_history.jsonl").write_text(json.dumps(asdict(row)))
+        (root / "evalhub_download.json").write_text(
+            json.dumps(
+                {
+                    "job_id": f"job-{index}",
+                    "mlflow_run_id": f"mlflow-{index}",
+                    "skill_run_id": row.run_id,
+                    "benchmark_id": row.skill,
+                }
+            )
+        )
+        roots.extend(["--download-root", str(root)])
+    output = tmp_path / "card.json"
+    main(
+        [
+            "compare",
+            "--skill",
+            "navigator-deploy",
+            *roots,
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(output),
+        ]
+    )
+    card = DeploymentCard.model_validate_json(output.read_bytes())
+    assert card.harness == "evalhub"
+    attempts = [attempt for cell in card.cells for attempt in cell.attempts]
+    assert len(attempts) == 2
+    assert {a.evalhub["mlflow_run_id"] for a in attempts if a.evalhub} == {"mlflow-0", "mlflow-1"}
+    assert all(a.total_tokens is not None for a in attempts)
+
+
+@pytest.mark.parametrize("filename", ["artifact.json", "messages.json", "deployment_evidence.json"])
+def test_downloaded_replay_files_are_protected_in_duplicate_roots(tmp_path, capsys, filename):
+    root = tmp_path / "download"
+    row = deployment_records()[0]
+    replay = artifact(root, row)
+    (replay / "deployment_evidence.json").write_text("{}")
+    (root / "skill_history.jsonl").write_text(json.dumps(asdict(row)))
+    duplicate = tmp_path / "duplicate"
+    shutil.copytree(root, duplicate)
+    destination = duplicate / replay.relative_to(root) / filename
+    before = destination.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "compare",
+                "--skill",
+                row.skill,
+                "--download-root",
+                str(root),
+                "--download-root",
+                str(duplicate),
+                "--card",
+                "--format",
+                "json",
+                "--output",
+                str(destination),
+            ]
+        )
+    assert error.value.code == 2
+    assert "Output must not overwrite comparison inputs" in capsys.readouterr().err
+    assert destination.read_bytes() == before
+
+
+@pytest.mark.parametrize("skill", ["navigator", "navigator-deploy"])
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("filename", ["artifact.json", "messages.json", "deployment_evidence.json"])
+@pytest.mark.parametrize("card", [False, True])
+def test_standalone_reports_protect_replay_files(tmp_path, capsys, skill, portable, filename, card):
+    row = (
+        record("enmaas-opus", "navigator-happy-path")
+        if skill == "navigator"
+        else deployment_records()[0]
+    )
+    root = tmp_path / "artifacts"
+    replay = artifact(root, row)
+    (replay / "deployment_evidence.json").write_text("{}")
+    if portable:
+        row.artifact_path = f"/old/location/{row.run_id}/{row.attempt_id}"
+    history = tmp_path / "history.jsonl"
+    history.write_text(json.dumps(asdict(row)))
+    args = ["compare", "--skill", skill, "--file", str(history), "--run-id", row.run_id]
+    if card:
+        args.append("--card")
+    if portable:
+        args += ["--artifacts-root", str(root)]
+    destination = replay / filename
+    before = destination.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--output", str(destination)])
+    assert error.value.code == 2
+    assert "Output must not overwrite comparison inputs" in capsys.readouterr().err
+    assert destination.read_bytes() == before
+    output = tmp_path / "report.md"
+    main([*args, "--output", str(output)])
+    assert output.is_file()
+
+
+def test_checks_only_comparison_detail_matches_judged_aggregate():
+    row = record("enmaas-opus", "navigator-happy-path")
+    row.metrics.pop()
+    report = build_skill_comparison([row], run_ids=[row.run_id], include_checks_only=True)
+    assert report.models[0].judged_measured == 0
+    detail = render_skill_comparison(report, "markdown").split("### Per attempt", 1)[1]
+    detail_row = next(line for line in detail.splitlines() if row.attempt_id in line)
+    assert detail_row.split("|")[4].strip() == "n/a"
+    legacy = build_skill_comparison([row], run_ids=[row.run_id])
+    assert legacy.models[0].judged_measured == 1
+    legacy_detail = render_skill_comparison(legacy, "markdown").split("### Per attempt", 1)[1]
+    legacy_row = next(line for line in legacy_detail.splitlines() if row.attempt_id in line)
+    assert legacy_row.split("|")[4].strip() == "Pass"
+
+
+def test_recommendation_card_preserves_failures_missing_scores_and_cells(tmp_path: Path) -> None:
+    scenarios = ("navigator-happy-path", "navigator-vague-requirements")
+    rows = [
+        record(model, golden)
+        for model in ("enmaas-opus", "enmaas-sol", "enmaas-glm")
+        for golden in scenarios
+    ]
+    for row in rows:
+        row.environment.eval_model = "rits/zai-org/glm-5-3"
+    rows[0].checks.append(CheckRecord("recommendation_order", "fail", "before confirmation"))
+    rows[0].passed = False
+    rows[1].metrics.pop()
+    rows[2].dry_run = True
+    rows[2].metrics = []
+    rows[2].environment.eval_model = ""
+    rows.pop()
+    history = tmp_path / "history.jsonl"
+    history.write_text("\n".join(json.dumps(asdict(row)) for row in [*rows, rows[0]]))
+    common = [
+        "compare",
+        "--skill",
+        "navigator",
+        "--file",
+        str(history),
+        "--card",
+        "--include-deepseek",
+    ]
+    for run_id in sorted({row.run_id for row in rows}):
+        common.extend(["--run-id", run_id])
+    card_path, direct, regenerated = (
+        tmp_path / name for name in ("card.json", "direct.md", "regen.md")
+    )
+    main([*common, "--format", "json", "--output", str(card_path)])
+    main([*common, "--format", "markdown", "--output", str(direct)])
+    history.unlink()
+    main(["render-card", str(card_path), "--output", str(regenerated)])
+    assert direct.read_bytes() == regenerated.read_bytes()
+    card = RecommendationCard.model_validate_json(card_path.read_bytes())
+    assert len(card.cells) == 8
+    assert sum(not cell.attempts for cell in card.cells) == 3
+    by_attempt = {a.attempt_id: a for cell in card.cells for a in cell.attempts}
+    assert len(by_attempt) == 5
+    assert by_attempt[rows[0].attempt_id].hard_checks is False
+    assert by_attempt[rows[0].attempt_id].judged_overall is False
+    assert "recommendation_order: before confirmation" in by_attempt[rows[0].attempt_id].reasons
+    assert by_attempt[rows[1].attempt_id].judged_overall is None
+    assert by_attempt[rows[2].attempt_id].judged_overall is None
+    assert all(cell.self_judged for cell in card.cells if cell.model == "enmaas-glm")
+    assert "Incomplete (no attempt)" in direct.read_text()
+
+
+def test_recommendation_card_reads_evalhub_lineage(tmp_path: Path) -> None:
+    row = record("enmaas-opus", "navigator-happy-path")
+    root = tmp_path / "download"
+    artifact(root, row)
+    row.artifact_path = f"/former/location/{row.run_id}/{row.attempt_id}"
+    (root / "skill_history.jsonl").write_text(json.dumps(asdict(row)))
+    (root / "evalhub_download.json").write_text(
+        json.dumps(
+            {
+                "job_id": "job-1",
+                "mlflow_run_id": "mlflow-1",
+                "skill_run_id": row.run_id,
+                "benchmark_id": row.skill,
+            }
+        )
+    )
+    output = tmp_path / "card.json"
+    main(
+        [
+            "compare",
+            "--download-root",
+            str(root),
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(output),
+        ]
+    )
+    card = RecommendationCard.model_validate_json(output.read_bytes())
+    attempt = next(a for cell in card.cells for a in cell.attempts)
+    assert card.harness == "evalhub"
+    assert attempt.evalhub and attempt.evalhub["mlflow_run_id"] == "mlflow-1"
+    assert attempt.total_tokens is not None
+
+
+def test_recommendation_card_supports_checks_only_cohort(tmp_path: Path) -> None:
+    row = record("enmaas-sol", "navigator-happy-path")
+    row.dry_run = True
+    row.metrics = []
+    row.environment.eval_model = ""
+    history = tmp_path / "history.jsonl"
+    history.write_text(json.dumps(asdict(row)))
+    output = tmp_path / "card.json"
+    main(
+        [
+            "compare",
+            "--file",
+            str(history),
+            "--run-id",
+            row.run_id,
+            "--card",
+            "--format",
+            "json",
+            "--output",
+            str(output),
+        ]
+    )
+    card = RecommendationCard.model_validate_json(output.read_bytes())
+    attempt = next(a for cell in card.cells for a in cell.attempts)
+    assert attempt.hard_checks is True
+    assert attempt.judged_overall is None
+    assert attempt.mcp_use is None
+    assert card.configuration["judge_model"] == ""
 
 
 def usage(input_tokens: int, output_tokens: int, reasoning: int, cached: int) -> dict[str, int]:
@@ -659,6 +973,28 @@ def test_cohort_configuration_is_checked_against_embedded_records(
         data["frozen_configuration"]["versions"]["mcp"] = "old"
     with pytest.raises(ValueError, match="Cohort"):
         build_skill_comparison([], cohort=data)
+
+
+def test_checks_only_cohort_accepts_frozen_judge_settings_and_has_no_judged_passes(records):
+    for row in records:
+        row.dry_run = True
+        row.metrics = []
+        row.environment.eval_model = ""
+    data = cohort(records)
+    data["frozen_configuration"]["judge"]["reasoning_effort"] = "low"
+
+    report = build_skill_comparison([], cohort=data, include_checks_only=True)
+
+    assert report.configuration["judge_model"] == ""
+    assert all(model.judged_measured == 0 for model in report.models)
+    markdown = render_skill_comparison(report, fmt="markdown")
+    attempts = {row.attempt_id for row in records}
+    cells = [
+        [cell.strip() for cell in line.strip("|").split("|")] for line in markdown.splitlines()
+    ]
+    assert {
+        row[2]: row[3] for row in cells if len(row) > 3 and row[2] in attempts
+    } == dict.fromkeys(attempts, "n/a")
 
 
 def test_agent_settings_cannot_change_within_model(records: list[EvalRecord]) -> None:

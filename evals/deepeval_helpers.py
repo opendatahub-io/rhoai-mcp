@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
+import yaml
 from deepeval.test_case import (
     ConversationalTestCase,
     LLMTestCase,
@@ -17,6 +19,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from evals.agent.transcript import LOAD_CAPABILITY_ARG_KEYS, AgentTranscript, ToolCallRecord
 from evals.lcs_client import LCSResult
+from evals.skills.agreement import mapping
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +183,29 @@ def _record_to_mcp_tool_call(record: ToolCallRecord) -> MCPToolCall:
 #: not the agent. When truncation is unavoidable it is now labelled as ours.
 MAX_RENDERED_ARGS = 1500
 
+# Give the content-only fidelity judge the fields needed to verify the plan,
+# runtime prerequisite and final claims without including entire payloads.
+_FIDELITY_RESULT_FIELDS = {
+    "plan_deployment": (
+        "ready",
+        "model_id",
+        "namespace",
+        "runtime",
+        "issues",
+        "warnings",
+        "storage_uri",
+        "runtime_needs_creation",
+        "template_to_instantiate",
+        "suggested_deploy_params",
+        "error",
+    ),
+    "create_serving_runtime": ("success", "runtime_name", "namespace", "error"),
+    "execute_deployment": ("deployed", "name", "namespace", "status", "error"),
+    "get_inference_service": ("name", "namespace", "status", "error"),
+    "get_model_endpoint": ("name", "status", "url", "error"),
+    "test_model_endpoint": ("name", "status", "accessible", "issues", "error"),
+}
+
 
 def _render_args(arguments: dict[str, Any]) -> str:
     """Render tool arguments for a content-only rubric, truncation made explicit."""
@@ -189,15 +215,68 @@ def _render_args(arguments: dict[str, Any]) -> str:
     return f"{rendered[:MAX_RENDERED_ARGS]}… <args truncated for display, call was complete>"
 
 
+def _planned_inference_service(result: dict[str, Any]) -> dict[str, Any]:
+    """Project only the settings needed to judge a customer-facing plan."""
+    manifest = mapping(result.get("configs")).get("inferenceservice")
+    if not isinstance(manifest, str):
+        return {}
+    try:
+        service = mapping(yaml.safe_load(manifest))
+    except yaml.YAMLError:
+        return {}
+    if service.get("kind") != "InferenceService":
+        return {}
+    predictor = mapping(mapping(service.get("spec")).get("predictor"))
+    planned = {
+        key: predictor[key]
+        for key in ("minReplicas", "maxReplicas")
+        if type(predictor.get(key)) is int
+    }
+    containers = predictor.get("containers")
+    if not isinstance(containers, list):
+        return planned
+    container_settings = []
+    for container in containers:
+        entry = mapping(container)
+        resources = mapping(entry.get("resources"))
+        settings: dict[str, Any] = {}
+        for section in ("requests", "limits"):
+            quantities = mapping(resources.get(section))
+            values = {
+                key: quantities[key]
+                for key in ("cpu", "memory", "nvidia.com/gpu")
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[a-zA-Z]{1,2})?", str(quantities.get(key)))
+            }
+            if values:
+                settings[section] = values
+        args = entry.get("args")
+        if isinstance(args, list):
+            for arg in args:
+                if isinstance(arg, str) and (
+                    match := re.fullmatch(
+                        r"--(max-model-len|gpu-memory-utilization)=([0-9]+(?:\.[0-9]+)?)", arg
+                    )
+                ):
+                    settings[match[1]] = match[2]
+        if settings:
+            container_settings.append(settings)
+    if container_settings:
+        planned["containers"] = container_settings
+    return planned
+
+
 def _render_fidelity_call(call: ToolCallRecord) -> str:
     rendered = f"[called tool: {call.name}({_render_args(call.arguments)})"
     rendered += " -> ERROR]" if call.is_error else "]"
-    if call.name == "plan_deployment" and isinstance(call.structured_result, dict):
+    fields = _FIDELITY_RESULT_FIELDS.get(call.name)
+    if fields is not None and isinstance(call.structured_result, dict):
         evidence = {
-            key: call.structured_result[key]
-            for key in ("ready", "issues", "warnings")
-            if key in call.structured_result
+            key: call.structured_result[key] for key in fields if key in call.structured_result
         }
+        if call.name == "plan_deployment" and (
+            planned := _planned_inference_service(call.structured_result)
+        ):
+            evidence["planned_inference_service_from_yaml"] = planned
         rendered += (
             f"\n[internal tool result: {call.name}, call_id={call.call_id}; "
             "not customer-visible prose] " + json.dumps(evidence, ensure_ascii=False)

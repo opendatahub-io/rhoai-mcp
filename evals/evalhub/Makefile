@@ -2,31 +2,72 @@ EVALHUB ?= evalhub
 PYTHON ?= python3
 POLL_INTERVAL ?= 15
 ARTIFACTS_DIR ?= ../results/evalhub-artifacts
+SKILL ?= navigator
 
 export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR
+export SKILL PROVIDER_ID INCLUDE_DEEPSEEK
+# Pass caller-supplied report arguments as data, including literal dollar signs.
+ifeq ($(origin REPORT_DIR),undefined)
+REPORT_DIR := $(abspath ../results/evalhub-report)
+else
+override REPORT_DIR := $(value REPORT_DIR)
+endif
+override REPORT_ARGS := $(value REPORT_ARGS)
+export REPORT_DIR REPORT_ARGS CONCURRENT
 export MLFLOW_TRACKING_URI MLFLOW_TRACKING_TOKEN MLFLOW_TRACKING_SERVER_CERT_PATH MLFLOW_WORKSPACE MLFLOW_NAMESPACE
 
-.PHONY: help run monitor download
+.PHONY: help run monitor download report
 
 help:
 	@printf '%s\n' \
+	  'make run PROVIDER_ID=registered-id [SKILL=navigator] [INCLUDE_DEEPSEEK=1]' \
+	  'make run PROVIDER_ID=registered-id SKILL=navigator-deploy [INCLUDE_DEEPSEEK=1]' \
 	  'make run CONFIG=job.yaml' \
 	  'make run CONFIGS="first.yaml second.yaml"' \
 	  'make monitor JOB_IDS="first-id second-id" [POLL_INTERVAL=15]' \
-	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]'
+	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]' \
+	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_DEEPSEEK=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
+	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
 
+# The PROVIDER_ID allowlist excludes sed replacement metacharacters.
 run:
 	@set -efu; \
 	command -v jq >/dev/null || { echo 'Install jq before submitting jobs.' >&2; exit 2; }; \
 	set --; \
 	if [ -n "$$CONFIG" ]; then set -- "$$CONFIG"; fi; \
 	set -- "$$@" $$CONFIGS; \
-	if [ "$$#" -eq 0 ]; then echo 'Set CONFIG or CONFIGS to the job manifest paths.' >&2; exit 2; fi; \
+	rendered_dir=; \
+	if [ "$$#" -eq 0 ]; then \
+	  case "$$SKILL" in \
+	    navigator|navigator-deploy) ;; \
+	    *) printf 'Unsupported SKILL: %s. Use navigator or navigator-deploy.\n' "$$SKILL" >&2; exit 2 ;; \
+	  esac; \
+	  case "$$PROVIDER_ID" in \
+	    ''|REPLACE_WITH_PROVIDER_ID|*[!a-zA-Z0-9._-]*) echo 'Set PROVIDER_ID to the registered EvalHub provider ID.' >&2; exit 2 ;; \
+	  esac; \
+	  roster="config/$$SKILL-sweep"; \
+	  set -- "$$roster/openai.yaml" "$$roster/glm.yaml" "$$roster/anthropic.yaml"; \
+	  if [ "$$INCLUDE_DEEPSEEK" = 1 ]; then \
+	    set -- "$$@" "$$roster/deepseek.yaml"; \
+	  fi; \
+	  rendered_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rhoai-evalhub.XXXXXXXX"); \
+	  trap 'rm -rf -- "$$rendered_dir"' EXIT; \
+	  trap 'exit 1' HUP INT TERM; \
+	fi; \
 	for config do \
 	  if [ ! -f "$$config" ]; then printf 'Manifest not found: %s\n' "$$config" >&2; exit 2; fi; \
+	  if [ -n "$$rendered_dir" ]; then \
+	    rendered="$$rendered_dir/$${config##*/}"; \
+	    sed "s/REPLACE_WITH_PROVIDER_ID/\"$$PROVIDER_ID\"/g" "$$config" > "$$rendered"; \
+	    if grep -q 'REPLACE_WITH_' "$$rendered"; then \
+	      printf 'Unresolved placeholder in roster manifest: %s\n' "$$config" >&2; exit 2; \
+	    fi; \
+	  fi; \
 	done; \
 	for config do \
-	  response=$$("$(EVALHUB)" eval run --config "$$config" --format json); \
+	  submission="$$config"; \
+	  if [ -n "$$rendered_dir" ]; then submission="$$rendered_dir/$${config##*/}"; fi; \
+	  response=$$("$(EVALHUB)" eval run --config "$$submission" --format json); \
 	  id=$$(printf '%s\n' "$$response" | jq -er '.[0].resource.id | strings | select(length > 0)'); \
 	  printf '%s\t%s\n' "$$id" "$$config"; \
 	done
@@ -64,3 +105,6 @@ monitor:
 download:
 	@set -efu; \
 	"$(PYTHON)" download_artifacts.py --evalhub "$(EVALHUB)" --output "$$ARTIFACTS_DIR" $$JOB_IDS
+
+report:
+	@"$(PYTHON)" report.py

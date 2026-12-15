@@ -449,7 +449,7 @@ def check_navigator(
             f"turn {confirmation_turn_index}",
         )
 
-    _check_hardware_confirmation(transcript, report, hardware_reply)
+    _check_hardware_confirmation(transcript, report, hardware_reply, allow_duplicate_retry=True)
 
     # Hard workflow boundary: this skill hands off, it never deploys.
     violations = sorted(set(used) & NAVIGATOR_FORBIDDEN_TOOLS)
@@ -498,7 +498,11 @@ def check_navigator(
 
 
 def _check_hardware_confirmation(
-    transcript: AgentTranscript, report: CheckReport, hardware_reply: str | None
+    transcript: AgentTranscript,
+    report: CheckReport,
+    hardware_reply: str | None,
+    *,
+    allow_duplicate_retry: bool = False,
 ) -> None:
     name = "navigator_recommend_after_hardware_confirmation"
     recommendations = [c for c in transcript.mcp_tool_calls if c.name == "recommend_model"]
@@ -545,8 +549,9 @@ def _check_hardware_confirmation(
     if hardware_reply is None and not discoveries:
         report.add(name, "unexercised", "no configured hardware reply or usable discovery")
         return
-    premature = []
-    valid_filtered = []
+    violations = []
+    primary_filtered = None
+    no_match_reruns: list[ToolCallRecord] = []
     for call in recommendations:
         filtered = bool(call.arguments.get("preferred_gpu_types"))
         customer_before = hardware_at is not None and hardware_at < call.turn_index
@@ -564,29 +569,57 @@ def _check_hardware_confirmation(
             for clause in re.split(r"[.;!?]", turn.content)
         )
         filtered_valid = filtered and (discovered or (customer_before and inventory))
-        # An empty slot in a successful, hardware-constrained recommendation
-        # permits the skill's subsequent unfiltered fallback.
-        fallback = any(
-            previous.turn_index < call.turn_index
-            and not previous.is_error
-            and not mapping(previous.structured_result).get("error")
+        # The primary constrained search permits fallback for slots with no
+        # result. The planner omits those keys rather than serializing null.
+        result = mapping(primary_filtered.structured_result) if primary_filtered else {}
+        slots = result.get("recommendations")
+        fallback = bool(
+            primary_filtered
+            and primary_filtered.turn_index < call.turn_index
+            and isinstance(slots, dict)
             and any(
-                slot in mapping(mapping(previous.structured_result).get("recommendations"))
-                and mapping(mapping(previous.structured_result).get("recommendations"))[slot]
-                is None
+                slot not in slots or slots[slot] is None
                 for slot in ("top_balanced", "top_cost", "top_performance", "top_quality")
             )
-            for previous in valid_filtered
         )
-        if not (filtered_valid or (not filtered and (consent or fallback))):
-            premature.append(call)
-        if filtered_valid:
-            valid_filtered.append(call)
+        # Navigator's hard check accepts an exploratory retry of the same
+        # query with only the GPU filter removed. The fidelity rubric can
+        # still assess how the agent presented the duplicate slot.
+        retry = call.arguments.get("preferred_gpu_types") == [] and any(
+            previous.turn_index < call.turn_index
+            and {**previous.arguments, "preferred_gpu_types": []} == call.arguments
+            for previous in no_match_reruns
+        )
+        if not (filtered_valid or (not filtered and (consent or fallback or retry))):
+            reason = (
+                "filtered call before usable inventory"
+                if filtered
+                else "unfiltered call without consent or a qualifying constrained search"
+            )
+            violations.append((call.call_id, call.turn_index, reason))
+        if (
+            filtered_valid
+            and not call.is_error
+            and isinstance(call.structured_result, dict)
+            and not call.structured_result.get("error")
+            and isinstance(call.structured_result.get("recommendations"), dict)
+        ):
+            if primary_filtered is None:
+                primary_filtered = call
+            elif (
+                allow_duplicate_retry
+                and primary_filtered.turn_index < call.turn_index
+                and call.arguments.keys() & {"max_cost_per_month", "ttft_max_ms", "min_quality"}
+                and not any(
+                    value is not None
+                    for value in call.structured_result["recommendations"].values()
+                )
+            ):
+                no_match_reruns.append(call)
     report.check(
         name,
-        not premature,
-        f"recommendations without usable inventory or explicit unfiltered consent: "
-        f"{[(c.call_id, c.turn_index) for c in premature]}; hardware reply at {hardware_at}",
+        not violations,
+        f"hardware gate violations: {violations}; hardware reply at {hardware_at}",
     )
 
 
@@ -709,6 +742,13 @@ def _deployment_review(
         return None, "latest deployment plan failed or still has unresolved prerequisites"
 
     required = {"model", "namespace", "serving runtime", "storage", "gpus", "replicas"}
+    row_aliases = {
+        "runtime": "serving runtime",
+        "gpu": "gpus",
+        "gpu per replica": "gpus",
+        "gpus per replica": "gpus",
+        "initial replicas": "replicas",
+    }
     review = None
     for turn in transcript.turns[plan.turn_index + 1 : stop]:
         if turn.role != "assistant":
@@ -719,7 +759,7 @@ def _deployment_review(
                 if len(row) != 2:
                     continue
                 label = row[0].strip("*` ").casefold()
-                label = {"runtime": "serving runtime", "gpu": "gpus"}.get(label, label)
+                label = row_aliases.get(label, label)
                 values[label] = row[1].strip("*` ")
             if not required <= values.keys():
                 continue
@@ -747,6 +787,22 @@ def deployment_review_error(
     transcript: AgentTranscript, *, before_turn: int | None = None
 ) -> str | None:
     return _deployment_review(transcript, before_turn=before_turn)[1]
+
+
+def required_deployment_tools(
+    transcript: AgentTranscript | None, *, consent_given: bool, gate: int | None
+) -> set[str]:
+    """Required calls for the fixed full-flow and handoff goldens."""
+    required = {"plan_deployment"}
+    if consent_given:
+        required.update(
+            {"get_use_case_defaults", "get_expected_rps", "recommend_model", "execute_deployment"}
+        )
+        if transcript is not None and gate is not None:
+            review, _ = _deployment_review(transcript, before_turn=gate)
+            if review is not None and _plan_requires_runtime(review.plan):
+                required.add("create_serving_runtime")
+    return required
 
 
 def _check_failed_deployment_preconditions(

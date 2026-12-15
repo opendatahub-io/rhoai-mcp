@@ -1,5 +1,6 @@
 """Exercise the EvalHub boundary with the real skill recorder and scorer."""
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -19,6 +20,11 @@ from evals.reporting.reader import load_records  # noqa: E402
 from evals.skills import attempt  # noqa: E402
 from evals.skills.goldens import NAVIGATOR_HAPPY_PATH  # noqa: E402
 
+from tests.evals.test_deploy_calibration import (  # noqa: E402
+    CALIBRATION_CASES,
+    deployment_messages,
+    deployment_tool_schemas,
+)
 from tests.evals.test_skill_agreement import workflow  # noqa: E402
 
 
@@ -156,6 +162,82 @@ def test_anthropic_thinking_requires_messages_api(monkeypatch):
         )
 
 
+def test_deployment_extra_settings_override_roster_defaults(monkeypatch):
+    def agent_for(settings):
+        spec = _job_spec({"agent_api": "messages", "extra_settings": settings})
+        spec.benchmark_id = "navigator-deploy"
+        return impl._connections(spec, impl.Parameters.model_validate(spec.parameters))[0]
+
+    monkeypatch.setattr(
+        impl, "resolve_model_credentials", lambda: ModelCredentials(api_key="target-test-key")
+    )
+    assert agent_for({}).extra_settings["anthropic_thinking"] == {"type": "adaptive"}
+    settings = {"anthropic_thinking": {"type": "disabled"}}
+    assert (
+        agent_for(settings).extra_settings["anthropic_thinking"] == settings["anthropic_thinking"]
+    )
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_deployment_branches_share_one_sdk_save(invocation, monkeypatch, first_fails):
+    adapter, callbacks = invocation
+    spec = adapter.job_spec
+    spec.benchmark_id = "navigator-deploy"
+    cases = {
+        case.golden.id: case
+        for case in CALIBRATION_CASES
+        if case.name in {"approved-pending", "late-rejected-write"}
+    }
+    schemas = asyncio.run(deployment_tool_schemas())
+    seen = []
+
+    async def conversation(model, script, *, run_id, attempt_id, golden_id, **_kwargs):
+        seen.append(golden_id)
+        failure = first_fails and cases[golden_id].golden.consent_given
+        return ConversationResult(
+            attempt_id=attempt_id,
+            run_id=run_id,
+            spec_id=model.id,
+            outcome=OUTCOME_HARNESS_ERROR if failure else "evaluated",
+            error_stage="agent_build" if failure else None,
+            messages=deployment_messages(cases[golden_id]),
+            tool_schemas=schemas,
+            turns_completed=len(script),
+        )
+
+    monkeypatch.setattr(attempt, "run_conversation", conversation)
+    if first_fails:
+        with pytest.raises(RuntimeError, match="agent_build"):
+            adapter.run_benchmark_job(spec, callbacks)
+    else:
+        adapter.run_benchmark_job(spec, callbacks)
+
+    callbacks.mlflow.save.assert_called_once()
+    callbacks.report_results.assert_not_called()
+    assert seen == [golden.id for golden in impl.goldens_for(spec.benchmark_id)]
+    save = callbacks.mlflow.save.call_args
+    result = save.args[0]
+    (history,) = [a for a in save.kwargs["artifacts"] if a.path == "skill_history.jsonl"]
+    records = load_records(str(history.local_path))
+    scenarios = result.additional_info["scenarios"]
+    assert [r.run_id for r in records] == [result.additional_info["skill_run_id"]] * 2
+    assert [r.golden_id for r in records] == [r["golden_id"] for r in scenarios] == seen
+    assert [r.attempt_id for r in records] == [r["attempt_id"] for r in scenarios]
+    assert [r.scoring_id for r in records] == [r["scoring_id"] for r in scenarios]
+    assert [r.goal_result for r in records] == [None if first_fails else True, False]
+    assert [r.tool_result for r in records] == [None if first_fails else True, False]
+    assert result.num_examples_evaluated == 2
+    if first_fails:
+        assert result.results == []
+        assert scenarios[0]["outcome_class"] == "infrastructure_error"
+        assert callbacks.report_status.call_args.args[0].status == JobStatus.FAILED
+    else:
+        scores = {metric.metric_name: metric.metric_value for metric in result.results}
+        assert scores["goal_pass_rate"] == scores["tool_pass_rate"] == 0.5
+        assert "checks_pass_rate" in scores
+        assert "judged_pass_rate" not in scores
+
+
 @pytest.mark.parametrize("failure", ["setup", "harness", "export"])
 def test_failure_retains_available_evidence(invocation, monkeypatch, failure):
     adapter, callbacks = invocation
@@ -195,6 +277,41 @@ def test_failure_retains_available_evidence(invocation, monkeypatch, failure):
         (history,) = root.glob("*/skill_history.jsonl")
         assert len(load_records(str(history))) == 1
     callbacks.report_results.assert_not_called()
+
+
+def test_evalhub_failure_callback_masks_bearer_value():
+    callbacks = Mock()
+    token = "synthetic-callback-bearer"
+    error = impl._failed(callbacks, "failure", RuntimeError(f"Request failed with Bearer {token}"))
+    status = callbacks.report_status.call_args.args[0]
+    assert status.status == JobStatus.FAILED
+    assert str(error) == status.error_message.message
+    assert token not in str(error)
+    assert "Bearer [redacted:" in str(error)
+
+
+def test_judge_setup_error_drops_unredacted_exception_chain(invocation, monkeypatch):
+    adapter, callbacks = invocation
+    spec = adapter.job_spec
+    spec.parameters = {"judge": True, "judge_model": "judge"}
+    target_key, judge_key = "synthetic-target-key", "synthetic-judge-key"
+    monkeypatch.setattr(
+        impl, "resolve_model_credentials", lambda: ModelCredentials(api_key=target_key)
+    )
+    monkeypatch.setattr(impl, "read_model_auth_key", {"judge_api-key": judge_key}.get)
+    monkeypatch.setattr(
+        impl,
+        "create_judge_llm",
+        Mock(side_effect=ValueError(f"Judge setup failed for {target_key} and {judge_key}")),
+    )
+
+    with pytest.raises(RuntimeError, match=r"Judge setup failed for \[redacted:") as captured:
+        adapter.run_benchmark_job(spec, callbacks)
+    assert captured.value.__context__ is None
+    assert captured.value.__cause__ is None
+    assert target_key not in str(captured.value)
+    assert judge_key not in str(captured.value)
+    assert callbacks.report_status.call_args.args[0].error_message.message == str(captured.value)
 
 
 @pytest.mark.parametrize(

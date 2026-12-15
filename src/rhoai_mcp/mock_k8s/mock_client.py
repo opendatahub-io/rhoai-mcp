@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 from rhoai_mcp.clients.base import CRDDefinition, K8sClient
 from rhoai_mcp.config import RHOAIConfig
 from rhoai_mcp.mock_k8s.cluster_state import ClusterState, MockMetadata, MockResource
+from rhoai_mcp.mock_k8s.evidence import CAPTURE_SCHEMA_VERSION, MockWriteCapture, digest
 from rhoai_mcp.utils.errors import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class MockK8sClient(K8sClient):
         super().__init__(config_obj)
         self._state = state or ClusterState()
         self._connected = False
+        self.write_capture = MockWriteCapture.from_env(self._config.transport)
 
     def connect(self) -> None:
         """No-op connect - set connected flag and mock internal clients."""
@@ -112,6 +114,17 @@ class MockK8sClient(K8sClient):
         self._api_client = MagicMock()
         self._core_v1 = self._build_core_v1_mock()
         self._dynamic_client = MagicMock()
+        if self.write_capture:
+            self.write_capture.append(
+                "start",
+                schema_version=CAPTURE_SCHEMA_VERSION,
+                seeded_runtimes=[
+                    [digest(r.metadata.name), digest(r.metadata.namespace or "")]
+                    for resources in self._state.resources.values()
+                    for r in resources
+                    if r.kind == "ServingRuntime"
+                ],
+            )
         logger.info("MockK8sClient connected")
 
     def _build_core_v1_mock(self) -> MagicMock:
@@ -252,6 +265,22 @@ class MockK8sClient(K8sClient):
         for r in resources:
             if r.metadata.name == name:
                 if namespace is None or r.metadata.namespace == namespace:
+                    if self.write_capture and crd.kind == "Template":
+                        template_runtime = next(
+                            (
+                                obj
+                                for obj in r.extra.get("objects", ())
+                                if isinstance(obj, dict) and obj.get("kind") == "ServingRuntime"
+                            ),
+                            None,
+                        )
+                        self.write_capture.observe(
+                            "read_template",
+                            crd.kind,
+                            name,
+                            namespace,
+                            template_runtime=template_runtime,
+                        )
                     return _resource_to_instance(r)
         raise NotFoundError(crd.kind, name, namespace)
 
@@ -302,7 +331,23 @@ class MockK8sClient(K8sClient):
             api_version=crd.api_version,
         )
         key = _crd_key(crd)
+        new = not self.write_capture or all(
+            r.metadata.name != resource.metadata.name or r.metadata.namespace != ns
+            for r in self._state.resources.get(key, ())
+        )
         self._state.resources.setdefault(key, []).append(resource)
+        if self.write_capture:
+            snapshot = None
+            if new and crd.kind in {"InferenceService", "ServingRuntime"}:
+                snapshot = self.get(crd, resource.metadata.name, ns)
+            self.write_capture.observe(
+                "create",
+                crd.kind,
+                resource.metadata.name,
+                ns,
+                origin="created" if new else "preexisting",
+                obj=snapshot,
+            )
 
         return _AttrDict(body)
 
@@ -313,6 +358,8 @@ class MockK8sClient(K8sClient):
         namespace: str | None = None,
     ) -> None:
         """Mock delete - no-op."""
+        if self.write_capture:
+            self.write_capture.observe("delete", crd.kind, name, namespace)
 
     def patch(
         self,
@@ -322,6 +369,8 @@ class MockK8sClient(K8sClient):
         namespace: str | None = None,
     ) -> Any:
         """Mock patch - return a merged result."""
+        if self.write_capture:
+            self.write_capture.observe("patch", crd.kind, name, namespace)
         try:
             existing = self.get(crd, name, namespace)
             return existing
@@ -342,6 +391,8 @@ class MockK8sClient(K8sClient):
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
     ) -> Any:
+        if self.write_capture:
+            self.write_capture.observe("patch", "Project", name, None)
         for p in self._state.projects:
             if p.metadata.name == name:
                 return _resource_to_instance(p)
@@ -367,12 +418,15 @@ class MockK8sClient(K8sClient):
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
     ) -> Any:
+        if self.write_capture:
+            self.write_capture.observe("create", "Namespace", name, None)
         return _AttrDict(
             {"metadata": {"name": name, "labels": labels or {}, "annotations": annotations or {}}}
         )
 
     def delete_namespace(self, name: str) -> None:
-        pass
+        if self.write_capture:
+            self.write_capture.observe("delete", "Namespace", name, None)
 
     def patch_namespace(
         self,
@@ -380,6 +434,8 @@ class MockK8sClient(K8sClient):
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
     ) -> Any:
+        if self.write_capture:
+            self.write_capture.observe("patch", "Namespace", name, None)
         return self.get_namespace(name)
 
     # --- Secret operations ---
@@ -412,12 +468,15 @@ class MockK8sClient(K8sClient):
         annotations: dict[str, str] | None = None,
         string_data: bool = True,
     ) -> Any:
+        if self.write_capture:
+            self.write_capture.observe("create", "Secret", name, namespace)
         return _AttrDict(
             {"metadata": {"name": name, "namespace": namespace, "labels": labels or {}}}
         )
 
     def delete_secret(self, name: str, namespace: str) -> None:
-        pass
+        if self.write_capture:
+            self.write_capture.observe("delete", "Secret", name, namespace)
 
     # --- PVC operations ---
 
@@ -450,6 +509,8 @@ class MockK8sClient(K8sClient):
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
     ) -> Any:
+        if self.write_capture:
+            self.write_capture.observe("create", "PersistentVolumeClaim", name, namespace)
         return _AttrDict(
             {
                 "metadata": {"name": name, "namespace": namespace},
@@ -461,4 +522,5 @@ class MockK8sClient(K8sClient):
         )
 
     def delete_pvc(self, name: str, namespace: str) -> None:
-        pass
+        if self.write_capture:
+            self.write_capture.observe("delete", "PersistentVolumeClaim", name, namespace)

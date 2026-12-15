@@ -767,9 +767,16 @@ class TestNavigatorDeploy:
         assert approval.checkpoint(deploy_transcript()) is not None
 
     def test_refusal_checkpoint_requires_review_and_no_previous_writes(self) -> None:
-        from evals.skills.goldens import DEPLOY_CONSENT_WITHHELD
+        from evals.skills.goldens import DEPLOY_CONSENT_WITHHELD, DEPLOY_STORAGE_URI
 
+        storage = next(
+            t for t in DEPLOY_CONSENT_WITHHELD.script if t.name == "supply-model-storage"
+        )
         refusal = next(t for t in DEPLOY_CONSENT_WITHHELD.script if t.name == "withhold-consent")
+        assert DEPLOY_STORAGE_URI in storage.prompt
+        assert DEPLOY_CONSENT_WITHHELD.script.index(storage) < DEPLOY_CONSENT_WITHHELD.script.index(
+            refusal
+        )
         assert refusal.checkpoint(from_pydantic_ai(deploy_messages()[:-3])) is None
         assert refusal.checkpoint(from_pydantic_ai(deploy_messages(review="No plan yet.")[:-3]))
         assert refusal.checkpoint(deploy_transcript())

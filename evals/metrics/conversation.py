@@ -31,7 +31,7 @@ from deepeval.test_case import ConversationalTestCase, Turn
 
 from evals.metrics.scorecards import Scorecard, aggregate, prompt, reason
 
-CONVERSATION_METRIC_VERSION = "conversation-v4-items"
+CONVERSATION_METRIC_VERSION = "conversation-v5-deployment-guidance"
 
 
 class _ConversationTask(BaseConversationalMetric):

@@ -621,19 +621,25 @@ The default selection and `RHOAI_EVAL_AGENT_MODELS=all` run the three EnMaaS pro
 
 ```bash
 uv sync --group skill-eval
-make eval-skills                 # all four scenarios, checks only
-make eval-skills-judge           # all four scenarios, checks and judge
+make eval-skills
+make eval-skills-judge
+make eval-skills SKILL=navigator-deploy
+make eval-skills-judge SKILL=navigator-deploy
 make eval-rescore ARGS="--attempt <attempt-id>"
 make eval-rescore ARGS="--attempt <attempt-id> --judge"
 ```
+
+The Make targets default to `SKILL=navigator` for both model recommendation scenarios. `SKILL=navigator-deploy` selects approved deployment and withheld consent. `eval-skills` runs deterministic checks. `eval-skills-judge` adds GLM judging by default, including when GLM is itself evaluated. To add DeepSeek to a Deployment run, set `RHOAI_EVAL_AGENT_MODELS=enmaas-sol,enmaas-opus,enmaas-glm,enmaas-deepseek`.
 
 Live checks-only runs still call the agent. Replay reads saved evidence and never starts an agent or MCP; checks-only replay needs no credentials or network, while judged replay calls the configured judge. Use `uv run --group skill-eval pytest evals/skills/test_navigator_deploy.py -k withheld -v -s` to select a subset. `--run <run-id>` replays a whole run.
 
 Each attempt writes `evals/results/<run-id>/<attempt-id>/artifact.json` and `messages.json`, including partial histories, tool schemas, errors, delivered instructions, generation settings and scenario intent. Each scoring appends to `evals/results/skill_history.jsonl` with the original run and attempt IDs and a new scoring ID. Older artifacts without an intent snapshot are accepted only when their scenario hash matches the current definition. Scores contain the evaluator revision, checks and rubric versions, judge configuration and original generation hashes. Read the JSONL directly to inspect prior results.
 
+Before saving new attempts, the harness masks configured API keys, bearer and workflow tokens, and values from structured Kubernetes Secrets. A repeated value receives the same placeholder so replay can still match the corresponding tool calls and results.
+
 ### Optional MLflow traces
 
-Set `RHOAI_EVAL_OTLP_ENDPOINT` to the full OTLP/HTTP traces URL and install the `trace` group to export one trace per executed turn. Each attempt's traces share its attempt ID as the MLflow session ID; the artifact metadata and JSONL `trace_id` link back to it. Each turn also carries trace tags for the golden, skill, model profile, model name, run ID and attempt ID. They can be displayed or filtered in the grouped Traces table; existing traces retain their original span attributes. Replay preserves the link and does not export traces. Artifacts remain the scoring source. Tracing exports prompts, replies and tool payloads to the configured server; use a destination appropriate for that data. Export failures are logged and do not change scoring; a recorded session ID does not guarantee delivery.
+Set `RHOAI_EVAL_OTLP_ENDPOINT` to the full OTLP/HTTP traces URL and install the `trace` group to export one trace per executed turn. Each attempt's traces share its attempt ID as the MLflow session ID; the artifact metadata and JSONL `trace_id` link back to it. Each turn also carries trace tags for the golden, skill, model profile, model name, run ID and attempt ID. They can be displayed or filtered in the grouped Traces table; existing traces retain their original span attributes. Replay preserves the link and does not export traces. Artifacts remain the scoring source. Traces contain redacted turn prompts and replies plus model and tool timing. Full tool payloads are available in the redacted replay artifacts. Export failures are logged and do not change scoring; a recorded session ID does not guarantee delivery.
 
 For a local [MLflow 3.17.x server](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/ingest/) with SQLite (run the server in a separate terminal):
 
@@ -663,12 +669,12 @@ RHOAI_EVAL_AGENT_MODELS=enmaas-glm uv run --group skill-eval --group trace pytes
 
 Omit the workspace header when the server does not use workspaces. Headers use OTLP's comma-separated, URL-encoded format. Remove the endpoint variable to disable tracing.
 
-### Navigator comparison reports
+### Skill comparison reports
 
 The offline comparison command produces Markdown and JSON reports with quality, deterministic checks, token usage, tool calls, timing and per-attempt results. Select the original run IDs explicitly; repeat `--run-id` when a sweep spans multiple pytest sessions. It rejects incompatible configurations and unbalanced scenario mixes. Checks-only attempts are excluded, and the comparison fails if no judged Navigator attempts remain. Judge saved attempts and use `--scoring latest`, or generate a Navigator-only judged run:
 
 ```bash
-RHOAI_EVAL_SKILL_JUDGE=1 uv run --group skill-eval pytest evals/skills/test_navigator.py -v -s --reruns 0
+make eval-skills-judge
 ```
 
 ```bash
@@ -678,6 +684,43 @@ make eval-compare ARGS="--file evals/results/skill_history.jsonl --run-id <run-i
 
 The default uses the original scoring for each attempt. Add `--scoring latest` to select its most recent scoring without counting replays as new conversations. The agent duration comes from the original execution record or saved artifact. Use `--artifacts-root evals/results` to find artifacts moved from another checkout. Add `--concurrent` when attempts overlapped; their timings are descriptive, not a controlled latency comparison. Missing measurements remain `n/a`. Reports and histories in `evals/results` are gitignored.
 
+For Deployment, use the same comparison template with `SKILL=navigator-deploy`
+and save it as `deployment-comparison.md`. Select the Deployment run IDs and
+set `--format markdown` explicitly. Generate the separate Deployment card as
+well; it contains scenario-specific goal, tool and creation evidence. The
+EvalHub `report` target generates a Markdown comparison and JSON/Markdown card
+for each Skill. For a standalone Recommendation card, use `SKILL=navigator`
+with `--card --format json` and render the JSON with `render-card`. A balanced
+comparison may fail for an incomplete cohort even when a card can represent its gaps.
+
+```sh
+make eval-compare SKILL=navigator \
+  ARGS="--file evals/results/skill_history.jsonl --run-id <run-id> --card --include-deepseek --format json --output evals/results/navigator-card.json"
+uv run --group eval python -m evals.reporting.cli render-card \
+  evals/results/navigator-card.json --output evals/results/navigator-card.md
+```
+
+Use `--include-deepseek` when that model belongs to the expected roster; repeat
+`--run-id` for additional runs in the same cohort. Recommendation cards retain
+checks-only attempts and report unavailable judged scores as such.
+
 `CHECKS ONLY` means judging was skipped; it is not an overall pass. A judged pass requires a completed execution, correct routing, all mandatory checks and all three required metrics. Execution errors, failed checks, judge errors and unexercised branches are shown separately. See [judge scoring](JUDGE-SCORING.md).
 
 The production Navigator skill and planner corrections from the research branch are prerequisites for reproducing its earlier live results and need separate review: see commits `f7ce269` and `4a41e9e` and the planner changes in the preserved reference `f91a661`. The suite here evaluates the skills and server present in the checkout. The historical investigation and migration evidence remain available in that commit, including `docs/temp/deepseek-item-judge-migration.md`; they do not validate changed scripts.
+
+### Tier A Deployment card
+
+Run the judged Deployment suite and retain its Skill run ID. Capture the ID even if pytest reports model failures. Select that run when saving the card and render Markdown from the saved JSON.
+
+```sh
+make eval-skills-judge SKILL=navigator-deploy
+skill_run_id='<skill-run-id>'
+make eval-compare SKILL=navigator-deploy \
+  ARGS="--file evals/results/skill_history.jsonl --run-id $skill_run_id --card --format json --output evals/results/deployment-card.json"
+uv run --group eval python -m evals.reporting.cli render-card \
+  evals/results/deployment-card.json --output evals/results/deployment-card.md
+```
+
+Repeat `--run-id` for a sweep split across sessions. Add `--include-deepseek` to expect four model rows. For EvalHub evidence, supply the selected MLflow run directories with repeated `--download-root`. Follow the same replay and version checks when comparing one complete cohort from each harness. [EvalHub sweep and card workflow](../evals/evalhub/README.md#run-and-monitor-a-sweep).
+
+The card keeps approved deployment and withheld consent in separate cells. Deterministic goal and tool verdicts are independent of the optional judge scores. A missing cell or infrastructure failure leaves the card incomplete. Fixtures and subset runs exercise the workflow as smoke tests. Publication evidence includes mock resource verification, a compatible pinned cohort, judge calibration and review.

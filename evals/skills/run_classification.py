@@ -192,8 +192,7 @@ def build_row(
         error_share = len(errors) / error_share_base
         if error_share > ceilings.max_error_share:
             reasons.append(
-                f"error share {error_share:.2f} exceeds ceiling "
-                f"{ceilings.max_error_share:.2f}"
+                f"error share {error_share:.2f} exceeds ceiling {ceilings.max_error_share:.2f}"
             )
 
     rate: float | None = None

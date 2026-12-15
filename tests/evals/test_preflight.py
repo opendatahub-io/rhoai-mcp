@@ -229,10 +229,7 @@ class TestMain:
             return _outcome(error="connection refused", error_stage="agent_run")
 
         monkeypatch.setattr(pf, "_run_scenario", fake_run)
-        monkeypatch.setattr(pf, "SPECS", {"test-model": _spec()}, raising=False)
-        import evals.agent.models as agent_models
-
-        monkeypatch.setitem(agent_models.SPECS, "test-model", _spec())
+        monkeypatch.setattr(pf, "SPECS", {"test-model": _spec()})
 
         assert pf.main(["--models", "test-model"]) == 1
 
@@ -245,9 +242,6 @@ class TestMain:
             return _outcome(tool_calls=[_call()], final_output="done")
 
         monkeypatch.setattr(pf, "_run_scenario", fake_run)
-        monkeypatch.setattr(pf, "SPECS", {"test-model": _spec()}, raising=False)
-        import evals.agent.models as agent_models
-
-        monkeypatch.setitem(agent_models.SPECS, "test-model", _spec())
+        monkeypatch.setattr(pf, "SPECS", {"test-model": _spec()})
 
         assert pf.main(["--models", "test-model"]) == 0

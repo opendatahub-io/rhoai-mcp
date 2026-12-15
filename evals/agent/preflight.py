@@ -50,7 +50,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from evals.agent.models import AgentModelSpec, ModelSpecError
+from evals.agent.models import SPECS, AgentModelSpec, ModelSpecError
 from evals.agent.runner import OUTCOME_EVALUATED, run_conversation
 from evals.agent.transcript import ToolCallRecord
 
@@ -205,8 +205,6 @@ async def preflight_spec(spec: AgentModelSpec) -> PreflightReport:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: run pre-flights, print JSON, exit non-zero on not-evaluable."""
-    from evals.agent.models import SPECS
-
     parser = argparse.ArgumentParser(prog="evals.agent.preflight")
     parser.add_argument(
         "--models",

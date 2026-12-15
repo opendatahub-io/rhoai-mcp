@@ -10,6 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from evals.agent.models import DEFAULT_SPEC_IDS, get_spec
 from evals.reporting.deployment_card import OPTIONAL_MODEL, _total_tokens, _verdict
 from evals.reporting.formatting import format_table
+from evals.reporting.gateway_readback import (
+    GatewayReadback,
+    key_identities,
+    render_key_identity_line,
+    render_readback_section,
+    validate_readback_covers,
+)
 from evals.reporting.skill_comparison import SkillComparison, _metric, _quality_metrics
 
 SCENARIOS = {
@@ -64,6 +71,8 @@ class RecommendationCard(BaseModel):
     scope: Literal["Tech Preview"] = "Tech Preview"
     harness: Literal["standalone", "evalhub"]
     gateways: list[str]
+    gateway_readback: GatewayReadback | None = None
+    key_identities: dict[str, str] = {}
     configuration: dict[str, Any]
     cells: list[RecommendationCell]
 
@@ -83,7 +92,11 @@ class RecommendationCard(BaseModel):
 
 
 def build_recommendation_card(
-    report: SkillComparison, *, harness: Literal["standalone", "evalhub"], include_deepseek: bool
+    report: SkillComparison,
+    *,
+    harness: Literal["standalone", "evalhub"],
+    include_deepseek: bool,
+    readback: GatewayReadback | None = None,
 ) -> RecommendationCard:
     if report.configuration["skill"] != "navigator":
         raise ValueError("Select --skill navigator to build the Recommendation card")
@@ -131,10 +144,15 @@ def build_recommendation_card(
         )
         grouped.setdefault((aliases[model], record.golden_id), []).append(attempt)
     judge_model = report.configuration["judge_model"]
+    model_ids = {spec.id for spec in profiles if spec.id != OPTIONAL_MODEL or include_deepseek}
+    if readback is not None:
+        validate_readback_covers(readback, model_ids)
     return RecommendationCard(
         harness=harness,
         configuration=report.configuration,
         gateways=sorted(gateways),
+        gateway_readback=readback,
+        key_identities=key_identities({spec.api_key_env for spec in profiles}),
         cells=[
             RecommendationCell(
                 model=spec.id,
@@ -178,11 +196,18 @@ def render_recommendation_card(card: RecommendationCard) -> str:
         "",
         f"Judge {judge}. Agent gateways: {', '.join(card.gateways) or 'unavailable'}.",
         "",
+        render_key_identity_line(card.key_identities),
+        "",
         "Complete requirements and vague requirements evaluate model recommendation and handoff. "
         "Routing and deterministic checks are reported separately from judged scores.",
         "",
         format_table(["Model", *SCENARIOS.values()], rows, ["l", "l", "l"], fmt="markdown"),
         "",
+        *(
+            render_readback_section(card.gateway_readback) + [""]
+            if card.gateway_readback is not None
+            else []
+        ),
         "## Attempts",
         "",
     ]

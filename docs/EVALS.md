@@ -411,6 +411,17 @@ RHOAI_EVAL_EVAL_MODEL_BASE_URL=http://localhost:8001/v1
 
 ## CI/CD
 
+> **LCS path retired from CI (RHAI-152085).** The `.github/workflows/eval.yml`
+> workflow (the LCS + llama-stack stack) has been removed: the
+> strategy-aligned execution path is the skill-eval suite in `evals/skills/`
+> (per RHAI-150296 / RHAISTRAT-2993), which runs rhoai-mcp over stdio — no
+> compose stack. The scenario tests below remain runnable **locally** and are
+> opt-in: they skip unless `RHOAI_EVAL_LCS_URL` is set (see
+> `docker-compose.eval.yml` and the Makefile `eval-up`/`eval` targets). Known
+> gap in the local path as committed: the compose file references a
+> llama-stack image that is not published upstream; a working variant exists
+> on the closed PR #263 branch.
+
 The GitHub Actions workflow (`.github/workflows/eval.yml`) runs mock-cluster evals on manual dispatch:
 
 - **Trigger:** `workflow_dispatch` with `agent_provider`, `agent_model`, `judge_provider`, and `judge_model` inputs

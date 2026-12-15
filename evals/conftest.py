@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -33,11 +34,22 @@ def eval_config() -> EvalConfig:
 def lcs_client(eval_config: EvalConfig) -> LCSClient:
     """Create an LCS client and verify the service is healthy.
 
-    Retries health checks for up to 120 seconds to allow container startup.
-    Uses synchronous HTTP for health checks to avoid event loop issues
-    (the httpx.AsyncClient is created fresh for the test event loop).
+    The LCS-path scenario evals are opt-in: without an explicit
+    ``RHOAI_EVAL_LCS_URL`` the whole session skips, so the suite stays green
+    wherever no LCS stack is provisioned (the strategy-aligned skill suite in
+    ``evals/skills`` is the supported path; see docs/EVALS.md). With the
+    variable set, retries health checks for up to 120 seconds to allow
+    container startup. Uses synchronous HTTP for health checks to avoid event
+    loop issues (the httpx.AsyncClient is created fresh for the test event
+    loop).
     """
     from evals.lcs_client import LCSClient
+
+    if not os.environ.get("RHOAI_EVAL_LCS_URL"):
+        pytest.skip(
+            "LCS-path scenario evals are opt-in: set RHOAI_EVAL_LCS_URL "
+            "(see docs/EVALS.md) to run them"
+        )
 
     # Wait for LCS to be healthy using synchronous HTTP
     max_retries = 24

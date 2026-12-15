@@ -153,7 +153,13 @@ def build_deployment_card(
         )
         grouped.setdefault((aliases[model], record.golden_id), []).append(attempt)
     judge_model = configuration["judge_model"]
-    model_ids = {spec.id for spec in profiles if spec.id != OPTIONAL_MODEL or include_deepseek}
+    model_ids = {
+        spec.id
+        for spec in profiles
+        if spec.id != OPTIONAL_MODEL
+        or include_deepseek
+        or any(model == spec.id for model, _ in grouped)
+    }
     if readback is not None:
         validate_readback_covers(readback, model_ids)
     return DeploymentCard(

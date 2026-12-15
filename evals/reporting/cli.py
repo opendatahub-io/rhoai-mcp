@@ -244,6 +244,7 @@ def main(argv: list[str] | None = None) -> None:
 
                     try:
                         readback = load_readback(args.readback)
+                        inputs.add(args.readback)
                     except (ValidationError, yaml.YAMLError) as exc:
                         raise ValueError(str(exc)) from exc
                 card = build_card(

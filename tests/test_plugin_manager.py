@@ -154,7 +154,7 @@ class TestPluginManager:
 
         class HealthyPlugin:
             @hookimpl
-            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:
+            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:  # noqa: ARG002
                 return True, "All good"
 
         pm = PluginManager()
@@ -171,7 +171,7 @@ class TestPluginManager:
 
         class UnhealthyPlugin:
             @hookimpl
-            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:
+            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:  # noqa: ARG002
                 return False, "Missing CRD"
 
         pm = PluginManager()
@@ -202,7 +202,7 @@ class TestPluginManager:
         """Verify health check exceptions are handled."""
 
         class FailingPlugin:
-            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:
+            def rhoai_health_check(self, server: MagicMock) -> tuple[bool, str]:  # noqa: ARG002
                 raise RuntimeError("Connection failed")
 
         pm = PluginManager()
@@ -235,9 +235,9 @@ class TestPluginManager:
         pm = PluginManager()
         count = pm.load_core_plugins()
 
-        # Should load 10 core domain plugins + 4 composite plugins = 14 total
-        assert count == 14
-        assert len(pm.registered_plugins) == 14
+        # Should load 11 core domain plugins + 4 composite plugins = 15 total
+        assert count == 15
+        assert len(pm.registered_plugins) == 15
 
         # Verify expected plugins are loaded
         # Core domain plugins (10)
@@ -252,6 +252,7 @@ class TestPluginManager:
             "training",
             "prompts",
             "model_registry",
+            "maas",
         }
         # Composite plugins (4)
         expected_composites = {
@@ -294,8 +295,8 @@ class TestPluginManager:
         pm = PluginManager()
         count = pm.load_core_plugins(enabled_plugins=None)
 
-        assert count == 14
-        assert len(pm.registered_plugins) == 14
+        assert count == 15
+        assert len(pm.registered_plugins) == 15
 
     def test_load_core_plugins_filter_nonexistent_name(self) -> None:
         """Verify non-existent plugin names in filter are silently ignored."""

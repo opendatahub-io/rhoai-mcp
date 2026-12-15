@@ -221,3 +221,6 @@ evals/results/*
 temp_test_run_data.json
 .DS_Store
 ._.DS_Store
+
+# OS / editor artifacts
+.vscode/

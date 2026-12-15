@@ -7,11 +7,15 @@ row only when valid runs reach N and the off-script and error shares stay
 under PM-set ceilings — otherwise the row is marked incomplete. Errors are
 excluded from the denominator and listed, never buried as flake.
 
-This module is pure logic: it consumes run outcomes (the runner's taxonomy:
-``evaluated`` / ``harness_error`` / ``model_failure`` / ``routing_failure``)
-plus the checks verdict and agreement (off-script) signal, and produces the
-card-facing classification and row. Wiring it into the skill recorder is a
-separate, coordinated change (the recorder is an actively-developed area).
+This module is pure logic: it consumes the skill layer's outcome classes
+(``evals.skills.deployment_outcomes``: ``passed`` / ``failed`` /
+``model_failure`` / ``routing_failure`` / ``infrastructure_error`` /
+``off_script``) plus the pre-flight verdict (RHAI-152086), maps them to the
+strategy's run classes for aggregation, and produces the card-facing row.
+The skill layer keeps its richer per-skill vocabulary; this module owns the
+strategy-facing mapping and the publication rule. Wiring it into the skill
+recorder is a separate, coordinated change (the recorder is an actively
+developed area).
 """
 
 from __future__ import annotations
@@ -20,13 +24,6 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
-
-from evals.agent.runner import (
-    OUTCOME_EVALUATED,
-    OUTCOME_HARNESS_ERROR,
-    OUTCOME_MODEL_FAILURE,
-    OUTCOME_ROUTING_FAILURE,
-)
 
 
 class RunClass(Enum):
@@ -39,10 +36,17 @@ class RunClass(Enum):
     NOT_EVALUABLE = "not_evaluable"
 
 
-#: Runner outcomes that classify as infrastructure errors (excluded, listed).
-_ERROR_OUTCOMES = frozenset({OUTCOME_HARNESS_ERROR})
-#: Runner outcomes that classify as the model's failure (counted in the denominator).
-_FAIL_OUTCOMES = frozenset({OUTCOME_MODEL_FAILURE, OUTCOME_ROUTING_FAILURE})
+#: Skill-layer outcome classes (deployment_outcomes) -> strategy run classes.
+#: ``model_failure`` and ``routing_failure`` are the model's own failure and
+#: count in the denominator; ``infrastructure_error`` is excluded and listed.
+_OUTCOME_CLASS_MAP: dict[str, RunClass] = {
+    "passed": RunClass.PASS,
+    "failed": RunClass.FAIL,
+    "model_failure": RunClass.FAIL,
+    "routing_failure": RunClass.FAIL,
+    "infrastructure_error": RunClass.ERROR,
+    "off_script": RunClass.OFF_SCRIPT,
+}
 
 
 @dataclass
@@ -59,43 +63,29 @@ class ClassifiedRun:
 
 def classify_run(
     *,
-    outcome: str,
-    checks_passed: bool,
-    off_script: bool = False,
+    outcome_class: str,
     preflight_evaluable: bool = True,
     golden_id: str = "",
     cause: str = "",
 ) -> ClassifiedRun:
-    """Classify one run.
+    """Map one skill-layer outcome class to the strategy's run class.
 
     Args:
-        outcome: Runner outcome (evaluated / harness_error / model_failure /
-            routing_failure).
-        checks_passed: The deterministic checks verdict for an evaluated run.
-        off_script: The simulated user hit an unmatched question (the run
-            stays in the denominator as a non-pass).
-        preflight_evaluable: The model's pre-flight verdict (T2); a
+        outcome_class: The skill layer's verdict
+            (``evals.skills.deployment_outcomes`` vocabulary).
+        preflight_evaluable: The model's pre-flight verdict (RHAI-152086); a
             non-evaluable model's runs never reach the denominator.
         golden_id: Golden identifier, recorded with the class.
         cause: Free-text cause for errors and failures.
     """
     if not preflight_evaluable:
         return ClassifiedRun(RunClass.NOT_EVALUABLE, golden_id, cause or "preflight failed")
-    if outcome in _ERROR_OUTCOMES:
-        return ClassifiedRun(RunClass.ERROR, golden_id, cause or outcome)
-    if off_script:
-        # An off-script run is a non-pass in the denominator, even when the
-        # checks would otherwise pass (wandering cannot raise a rate).
-        return ClassifiedRun(RunClass.OFF_SCRIPT, golden_id, cause or "unmatched question")
-    if outcome in _FAIL_OUTCOMES:
-        return ClassifiedRun(RunClass.FAIL, golden_id, cause or outcome)
-    if outcome == OUTCOME_EVALUATED:
-        return (
-            ClassifiedRun(RunClass.PASS, golden_id)
-            if checks_passed
-            else ClassifiedRun(RunClass.FAIL, golden_id, cause or "checks failed")
+    mapped = _OUTCOME_CLASS_MAP.get(outcome_class)
+    if mapped is None:
+        return ClassifiedRun(
+            RunClass.ERROR, golden_id, cause or f"unknown outcome class {outcome_class!r}"
         )
-    return ClassifiedRun(RunClass.ERROR, golden_id, cause or f"unknown outcome {outcome!r}")
+    return ClassifiedRun(mapped, golden_id, cause)
 
 
 def wilson_interval(passes: int, total: int, z: float = 1.96) -> tuple[float, float]:

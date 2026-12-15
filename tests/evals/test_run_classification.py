@@ -1,14 +1,13 @@
-"""Tests for run classification and the publication rule (RHAI-152087)."""
+"""Tests for run classification and the publication rule (RHAI-152087).
+
+classify_run maps the skill layer's outcome classes (deployment_outcomes
+vocabulary, merged via PR #266) onto the strategy's five run classes; the
+publication rule aggregates them into card rows.
+"""
 
 from __future__ import annotations
 
 import pytest
-from evals.agent.runner import (
-    OUTCOME_EVALUATED,
-    OUTCOME_HARNESS_ERROR,
-    OUTCOME_MODEL_FAILURE,
-    OUTCOME_ROUTING_FAILURE,
-)
 from evals.skills.run_classification import (
     RowCeilings,
     RunClass,
@@ -25,41 +24,27 @@ def _runs(*classes: RunClass) -> list:
 
 
 class TestClassifyRun:
-    def test_evaluated_and_checks_pass_is_pass(self) -> None:
-        r = classify_run(outcome=OUTCOME_EVALUATED, checks_passed=True)
-        assert r.run_class is RunClass.PASS
+    def test_passed_maps_to_pass(self) -> None:
+        assert classify_run(outcome_class="passed").run_class is RunClass.PASS
 
-    def test_evaluated_and_checks_fail_is_fail(self) -> None:
-        r = classify_run(outcome=OUTCOME_EVALUATED, checks_passed=False)
-        assert r.run_class is RunClass.FAIL
+    def test_failed_model_and_routing_map_to_fail(self) -> None:
+        for oc in ("failed", "model_failure", "routing_failure"):
+            assert classify_run(outcome_class=oc).run_class is RunClass.FAIL
 
-    def test_off_script_beats_a_passing_check(self) -> None:
-        """Wandering cannot raise a rate: off-script is a non-pass even when
-        the deterministic checks would pass."""
-        r = classify_run(outcome=OUTCOME_EVALUATED, checks_passed=True, off_script=True)
-        assert r.run_class is RunClass.OFF_SCRIPT
+    def test_off_script_maps_to_off_script(self) -> None:
+        assert classify_run(outcome_class="off_script").run_class is RunClass.OFF_SCRIPT
 
-    def test_harness_error_is_error(self) -> None:
-        r = classify_run(outcome=OUTCOME_HARNESS_ERROR, checks_passed=False)
+    def test_infrastructure_error_maps_to_error_with_cause(self) -> None:
+        r = classify_run(outcome_class="infrastructure_error", cause="agent_run: 500")
         assert r.run_class is RunClass.ERROR
-        assert r.cause
-
-    def test_model_and_routing_failures_are_fail(self) -> None:
-        assert (
-            classify_run(outcome=OUTCOME_MODEL_FAILURE, checks_passed=False).run_class
-            is RunClass.FAIL
-        )
-        assert (
-            classify_run(outcome=OUTCOME_ROUTING_FAILURE, checks_passed=False).run_class
-            is RunClass.FAIL
-        )
+        assert r.cause == "agent_run: 500"
 
     def test_preflight_gate_wins_over_everything(self) -> None:
-        r = classify_run(outcome=OUTCOME_EVALUATED, checks_passed=True, preflight_evaluable=False)
+        r = classify_run(outcome_class="passed", preflight_evaluable=False)
         assert r.run_class is RunClass.NOT_EVALUABLE
 
-    def test_unknown_outcome_is_error_never_silently_pass(self) -> None:
-        r = classify_run(outcome="something_new", checks_passed=True)
+    def test_unknown_outcome_class_is_error_never_silently_pass(self) -> None:
+        r = classify_run(outcome_class="something_new")
         assert r.run_class is RunClass.ERROR
         assert "something_new" in r.cause
 

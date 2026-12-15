@@ -117,7 +117,7 @@ class TestRenderReadbackSection:
     def test_model_rows_are_sorted(self) -> None:
         readback = GatewayReadback.model_validate(READBACK_YAML)
         lines = render_readback_section(readback)
-        model_rows = [l for l in lines if l.startswith("| enmaas-")]
+        model_rows = [row for row in lines if row.startswith("| enmaas-")]
         ids = [r.split(" | ")[0].lstrip("| ").strip() for r in model_rows]
         assert ids == sorted(ids)
 

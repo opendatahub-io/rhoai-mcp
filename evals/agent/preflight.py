@@ -151,7 +151,9 @@ def check_tool_result_roundtrip(o: ScenarioOutcome) -> CheckResult:
     rhoai-mcp toolset the evals use.
     """
     if o.error:
-        return CheckResult("tool_result_roundtrip", "fail", f"[{o.error_stage or 'unknown'}] {o.error}")
+        return CheckResult(
+            "tool_result_roundtrip", "fail", f"[{o.error_stage or 'unknown'}] {o.error}"
+        )
     if o.outcome != OUTCOME_EVALUATED:
         return CheckResult("tool_result_roundtrip", "fail", f"outcome={o.outcome}")
     successful = _successful_calls(o)
@@ -174,7 +176,9 @@ def check_tool_result_roundtrip(o: ScenarioOutcome) -> CheckResult:
 def check_parallel_tool_calls(o: ScenarioOutcome) -> CheckResult:
     """Two distinct tools must succeed; merged-argument corruption fails here."""
     if o.error:
-        return CheckResult("parallel_tool_calls", "fail", f"[{o.error_stage or 'unknown'}] {o.error}")
+        return CheckResult(
+            "parallel_tool_calls", "fail", f"[{o.error_stage or 'unknown'}] {o.error}"
+        )
     if o.outcome != OUTCOME_EVALUATED:
         return CheckResult("parallel_tool_calls", "fail", f"outcome={o.outcome}")
     successful = _successful_calls(o)

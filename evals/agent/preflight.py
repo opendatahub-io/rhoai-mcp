@@ -109,15 +109,18 @@ class ScenarioOutcome:
 
 async def _run_scenario(spec: AgentModelSpec, prompt: str, run_id: str) -> ScenarioOutcome:
     """Run one probe conversation over the full harness; never raises."""
-    result = await run_conversation(spec, [prompt], run_id=run_id)
-    return ScenarioOutcome(
-        outcome=result.outcome,
-        error=result.error,
-        error_stage=result.error_stage,
-        final_output=result.final_output,
-        tool_calls=result.transcript().mcp_tool_calls,
-        elapsed_s=result.elapsed_s,
-    )
+    try:
+        result = await run_conversation(spec, [prompt], run_id=run_id)
+        return ScenarioOutcome(
+            outcome=result.outcome,
+            error=result.error,
+            error_stage=result.error_stage,
+            final_output=result.final_output,
+            tool_calls=result.transcript().mcp_tool_calls,
+            elapsed_s=result.elapsed_s,
+        )
+    except Exception as exc:
+        return ScenarioOutcome(error=str(exc), error_stage="run_scenario")
 
 
 def _successful_calls(o: ScenarioOutcome) -> list[ToolCallRecord]:
@@ -132,7 +135,7 @@ def check_basic_completion(o: ScenarioOutcome) -> CheckResult:
     prompt needs no tools.
     """
     if o.error:
-        return CheckResult("basic_completion", "fail", f"[{o.error_stage}] {o.error}")
+        return CheckResult("basic_completion", "fail", f"[{o.error_stage or 'unknown'}] {o.error}")
     if o.outcome != OUTCOME_EVALUATED:
         return CheckResult("basic_completion", "fail", f"outcome={o.outcome}")
     if not o.final_output:
@@ -148,14 +151,16 @@ def check_tool_result_roundtrip(o: ScenarioOutcome) -> CheckResult:
     rhoai-mcp toolset the evals use.
     """
     if o.error:
-        return CheckResult("tool_result_roundtrip", "fail", f"[{o.error_stage}] {o.error}")
+        return CheckResult("tool_result_roundtrip", "fail", f"[{o.error_stage or 'unknown'}] {o.error}")
+    if o.outcome != OUTCOME_EVALUATED:
+        return CheckResult("tool_result_roundtrip", "fail", f"outcome={o.outcome}")
     successful = _successful_calls(o)
     if not successful:
-        names = sorted({c.raw_name for c in o.tool_calls}) or ["<none>"]
+        names = sorted({c.name for c in o.tool_calls}) or ["<none>"]
         failed = [c for c in o.tool_calls if c.outcome != "success"]
         detail = f"no successful MCP tool call (calls: {names}"
         if failed:
-            detail += f"; failed: {[(c.raw_name, c.error) for c in failed][:3]}"
+            detail += f"; failed: {[(c.name, c.error) for c in failed][:3]}"
         return CheckResult("tool_result_roundtrip", "fail", detail + ")")
     if not o.final_output:
         return CheckResult("tool_result_roundtrip", "fail", "no final output after the tool turn")
@@ -169,7 +174,9 @@ def check_tool_result_roundtrip(o: ScenarioOutcome) -> CheckResult:
 def check_parallel_tool_calls(o: ScenarioOutcome) -> CheckResult:
     """Two distinct tools must succeed; merged-argument corruption fails here."""
     if o.error:
-        return CheckResult("parallel_tool_calls", "fail", f"[{o.error_stage}] {o.error}")
+        return CheckResult("parallel_tool_calls", "fail", f"[{o.error_stage or 'unknown'}] {o.error}")
+    if o.outcome != OUTCOME_EVALUATED:
+        return CheckResult("parallel_tool_calls", "fail", f"outcome={o.outcome}")
     successful = _successful_calls(o)
     names = {c.name for c in successful}
     if len(names) >= 2:
@@ -214,6 +221,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ids = [m.strip() for m in args.models.split(",") if m.strip()]
+    unknown = [i for i in ids if i not in SPECS]
+    if unknown:
+        known = ", ".join(sorted(SPECS))
+        print(f"error: unknown model id(s): {unknown}; known: {known}", file=sys.stderr)
+        return 1
     specs = [SPECS[i] for i in ids] if ids else list(SPECS.values())
 
     async def _run() -> list[PreflightReport]:

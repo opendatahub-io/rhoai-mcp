@@ -9,6 +9,7 @@ integration seam, verified separately with a real EnMaaS key.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from evals.agent import preflight as pf
@@ -80,6 +81,12 @@ class TestCheckBasicCompletion:
         assert "agent_run" in r.detail
         assert "401" in r.detail
 
+    def test_error_without_stage_uses_unknown(self) -> None:
+        r = pf.check_basic_completion(_outcome(error="boom", error_stage=None))
+        assert r.status == "fail"
+        assert "[None]" not in r.detail
+        assert "[unknown]" in r.detail
+
     def test_non_evaluated_outcome_fails(self) -> None:
         r = pf.check_basic_completion(_outcome(outcome="model_failure"))
         assert r.status == "fail"
@@ -119,6 +126,25 @@ class TestCheckToolResultRoundtrip:
         r = pf.check_tool_result_roundtrip(_outcome(tool_calls=[_call()], final_output=""))
         assert r.status == "fail"
 
+    def test_failed_call_detail_uses_normalized_name(self) -> None:
+        """raw_name and name can differ; detail must consistently use normalized name."""
+        call = ToolCallRecord(
+            call_id="call_1",
+            name="list_projects",
+            raw_name="mcp__rhoai-mcp__list_projects",
+            arguments={},
+            kind="mcp",
+            turn_index=0,
+            result_text="ok",
+            structured_result={},
+            outcome="failed",
+            error="boom",
+        )
+        r = pf.check_tool_result_roundtrip(_outcome(tool_calls=[call], final_output=""))
+        assert r.status == "fail"
+        assert "mcp__rhoai-mcp__list_projects" not in r.detail
+        assert "list_projects" in r.detail
+
     def test_scenario_error_fails_with_cause(self) -> None:
         """Simulates a translation layer breaking the follow-up turn."""
         r = pf.check_tool_result_roundtrip(
@@ -126,6 +152,19 @@ class TestCheckToolResultRoundtrip:
         )
         assert r.status == "fail"
         assert "thought_signature" in r.detail
+
+    def test_error_without_stage_uses_unknown(self) -> None:
+        r = pf.check_tool_result_roundtrip(_outcome(error="boom", error_stage=None))
+        assert r.status == "fail"
+        assert "[None]" not in r.detail
+        assert "[unknown]" in r.detail
+
+    def test_non_evaluated_outcome_without_error_fails(self) -> None:
+        """model_failure with error=None must not misreport as 'no successful MCP tool call'."""
+        r = pf.check_tool_result_roundtrip(_outcome(outcome="model_failure", error=None))
+        assert r.status == "fail"
+        assert "model_failure" in r.detail
+        assert "no successful MCP tool call" not in r.detail
 
 
 class TestCheckParallelToolCalls:
@@ -158,6 +197,32 @@ class TestCheckParallelToolCalls:
     def test_scenario_error_fails(self) -> None:
         r = pf.check_parallel_tool_calls(_outcome(error="boom", error_stage="agent_run"))
         assert r.status == "fail"
+
+    def test_error_without_stage_uses_unknown(self) -> None:
+        r = pf.check_parallel_tool_calls(_outcome(error="boom", error_stage=None))
+        assert r.status == "fail"
+        assert "[None]" not in r.detail
+        assert "[unknown]" in r.detail
+
+    def test_non_evaluated_outcome_without_error_fails(self) -> None:
+        """model_failure with error=None must not misreport as 'no successful tool call'."""
+        r = pf.check_parallel_tool_calls(_outcome(outcome="model_failure", error=None))
+        assert r.status == "fail"
+        assert "model_failure" in r.detail
+        assert "no successful tool call" not in r.detail
+
+
+class TestRunScenario:
+    async def test_exception_from_run_conversation_returns_scenario_outcome(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_run_scenario must never raise; it must absorb exceptions as a failed outcome."""
+        monkeypatch.setattr(
+            pf, "run_conversation", AsyncMock(side_effect=RuntimeError("pipe broke"))
+        )
+        result = await pf._run_scenario(_spec(), "prompt", "run-id")
+        assert result.error == "pipe broke"
+        assert result.error_stage == "run_scenario"
 
 
 class TestPreflightSpec:
@@ -222,6 +287,15 @@ class TestPreflightSpec:
 
 
 class TestMain:
+    def test_unknown_model_id_prints_error_and_exits_nonzero(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result = pf.main(["--models", "no-such-model"])
+        assert result == 1
+        err = capsys.readouterr().err
+        assert "no-such-model" in err
+        assert "KeyError" not in err
+
     def test_exit_nonzero_when_not_evaluable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_MODEL_KEY", "sk-test")
 

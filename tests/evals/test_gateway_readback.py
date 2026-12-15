@@ -22,6 +22,7 @@ from evals.reporting.gateway_readback import (
     key_identities,
     load_readback,
     mask_key,
+    render_readback_section,
     validate_readback_covers,
 )
 from pydantic import ValidationError
@@ -57,6 +58,18 @@ class TestMaskKey:
         masked = mask_key("shortkey")
         assert "shortkey" not in masked
         assert len(masked) <= 4
+
+    @pytest.mark.parametrize("key", ["abcdefghi", "abcdefghij", "abcdefghijk"])
+    def test_9_to_11_char_keys_degrade_not_leak(self, key: str) -> None:
+        """Keys 9–11 chars would be fully exposed by the 7+4 long-form mask."""
+        masked = mask_key(key)
+        assert key not in masked
+        assert masked.endswith("…")
+
+    def test_12_char_key_uses_long_form(self) -> None:
+        key = "abcdefghijkl"
+        masked = mask_key(key)
+        assert masked == "abcdefg…ijkl"
 
     def test_empty_is_empty(self) -> None:
         assert mask_key("") == ""
@@ -98,6 +111,15 @@ class TestLoadReadback:
         path.write_text(yaml.safe_dump(data))
         with pytest.raises(ValidationError):
             load_readback(path)
+
+
+class TestRenderReadbackSection:
+    def test_model_rows_are_sorted(self) -> None:
+        readback = GatewayReadback.model_validate(READBACK_YAML)
+        lines = render_readback_section(readback)
+        model_rows = [l for l in lines if l.startswith("| enmaas-")]
+        ids = [r.split(" | ")[0].lstrip("| ").strip() for r in model_rows]
+        assert ids == sorted(ids)
 
 
 class TestValidateReadbackCovers:
@@ -200,6 +222,37 @@ class TestCardIntegration:
             main(common + ["--format", "json"])
         assert excinfo.value.code == 2
         assert "missing entries" in capsys.readouterr().err
+
+    def test_malformed_readback_yaml_exits_cleanly(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """ValidationError from a bad readback schema must produce parser.error, not a traceback."""
+        bad = dict(READBACK_YAML)
+        bad.pop("translation_enabled")
+        readback_file = tmp_path / "readback.yaml"
+        readback_file.write_text(yaml.safe_dump(bad))
+
+        rows = deployment_records()
+        history = tmp_path / "history.jsonl"
+        history.write_text("\n".join(json.dumps(asdict(row)) for row in rows))
+        common = [
+            "compare",
+            "--skill",
+            "navigator-deploy",
+            "--file",
+            str(history),
+            "--card",
+            "--readback",
+            str(readback_file),
+        ]
+        for run_id in sorted({row.run_id for row in rows}):
+            common.extend(["--run-id", run_id])
+        with pytest.raises(SystemExit) as excinfo:
+            main(common + ["--format", "json"])
+        assert excinfo.value.code == 2
+        err = capsys.readouterr().err
+        assert "translation_enabled" in err
+        assert "Traceback" not in err
 
     def test_no_readback_yields_none_and_unavailable_identity_line(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

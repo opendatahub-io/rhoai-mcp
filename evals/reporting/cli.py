@@ -237,9 +237,15 @@ def main(argv: list[str] | None = None) -> None:
                 )
                 readback = None
                 if args.readback:
+                    import yaml
+                    from pydantic import ValidationError
+
                     from evals.reporting.gateway_readback import load_readback
 
-                    readback = load_readback(args.readback)
+                    try:
+                        readback = load_readback(args.readback)
+                    except (ValidationError, yaml.YAMLError) as exc:
+                        raise ValueError(str(exc)) from exc
                 card = build_card(
                     report,
                     harness="evalhub" if args.download_root else "standalone",

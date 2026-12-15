@@ -75,8 +75,10 @@ def mask_key(value: str) -> str:
     characters are kept.
     """
     value = value.strip()
-    if len(value) <= 8:
-        return f"{value[:2]}…" if value else ""
+    if not value:
+        return ""
+    if len(value) <= 11:  # prefix(7) + suffix(4) would expose the full key
+        return f"{value[:2]}…"
     return f"{value[:7]}…{value[-4:]}"
 
 
@@ -108,16 +110,16 @@ def render_readback_section(readback: GatewayReadback) -> list[str]:
         "| Model | Provider | Served model | apiFormat |",
         "| --- | --- | --- | --- |",
     ]
-    for model_id, entry in readback.models.items():
+    for model_id, entry in sorted(readback.models.items()):
         lines.append(
             f"| {model_id} | {entry.provider} | {entry.served_model} | {entry.api_format} |"
         )
     return lines
 
 
-def render_key_identity_line(key_identities: dict[str, str]) -> str:
+def render_key_identity_line(identities: dict[str, str]) -> str:
     """One-line summary of credential identities (masked, never values)."""
-    if not key_identities:
+    if not identities:
         return "MaaS key identity: unavailable (no credentials in the build environment)."
-    parts = [f"{env}={identity}" for env, identity in key_identities.items()]
+    parts = [f"{env}={identity}" for env, identity in identities.items()]
     return f"MaaS key identity: {', '.join(parts)} (values never recorded)."

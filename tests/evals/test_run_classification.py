@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 from evals.skills.run_classification import (
+    ClassifiedRun,
     RowCeilings,
     RunClass,
     build_row,
@@ -17,9 +18,7 @@ from evals.skills.run_classification import (
 )
 
 
-def _runs(*classes: RunClass) -> list:
-    from evals.skills.run_classification import ClassifiedRun
-
+def _runs(*classes: RunClass) -> list[ClassifiedRun]:
     return [ClassifiedRun(c, f"g{i}") for i, c in enumerate(classes)]
 
 
@@ -71,6 +70,8 @@ class TestWilsonInterval:
             wilson_interval(-1, 5)
         with pytest.raises(ValueError):
             wilson_interval(1, -1)
+        with pytest.raises(ValueError):
+            wilson_interval(1, 0)  # passes > total even when total == 0
 
 
 class TestBuildRow:
@@ -118,3 +119,15 @@ class TestBuildRow:
         assert row.rate is None
         assert row.interval is None
         assert not row.complete
+
+    def test_not_evaluable_causes_preserved(self) -> None:
+        """not_evaluable_runs must carry causes, not just be counted."""
+        runs = [
+            ClassifiedRun(RunClass.NOT_EVALUABLE, "g0", "preflight failed"),
+            ClassifiedRun(RunClass.PASS, "g1"),
+        ]
+        row = build_row("m", runs, n_required=1)
+        assert row.counts["not_evaluable"] == 1
+        assert len(row.not_evaluable_runs) == 1
+        assert row.not_evaluable_runs[0]["cause"] == "preflight failed"
+        assert row.not_evaluable_runs[0]["golden_id"] == "g0"

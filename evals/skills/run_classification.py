@@ -95,10 +95,10 @@ def wilson_interval(passes: int, total: int, z: float = 1.96) -> tuple[float, fl
     ValueError for genuinely invalid counts (negative total, negative
     passes, or passes > total).
     """
-    if total == 0:
-        return (0.0, 0.0)
     if total < 0 or passes < 0 or passes > total:
         raise ValueError(f"invalid counts: passes={passes}, total={total}")
+    if total == 0:
+        return (0.0, 0.0)
     p = passes / total
     denom = 1 + z * z / total
     center = (p + z * z / (2 * total)) / denom
@@ -125,6 +125,7 @@ class ModelRow:
     complete: bool
     incomplete_reasons: list[str] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
+    not_evaluable_runs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -136,6 +137,7 @@ class ModelRow:
             "complete": self.complete,
             "incomplete_reasons": self.incomplete_reasons,
             "errors": self.errors,
+            "not_evaluable_runs": self.not_evaluable_runs,
         }
 
 
@@ -178,17 +180,21 @@ def build_row(
     if valid < n_required:
         reasons.append(f"valid runs {valid} < N {n_required}")
 
-    if valid and off_script / valid > ceilings.max_off_script_share:
-        reasons.append(
-            f"off-script share {off_script / valid:.2f} exceeds ceiling "
-            f"{ceilings.max_off_script_share:.2f}"
-        )
+    if valid:
+        off_script_share = off_script / valid
+        if off_script_share > ceilings.max_off_script_share:
+            reasons.append(
+                f"off-script share {off_script_share:.2f} exceeds ceiling "
+                f"{ceilings.max_off_script_share:.2f}"
+            )
     error_share_base = valid + len(errors)
-    if error_share_base and len(errors) / error_share_base > ceilings.max_error_share:
-        reasons.append(
-            f"error share {len(errors) / error_share_base:.2f} exceeds ceiling "
-            f"{ceilings.max_error_share:.2f}"
-        )
+    if error_share_base:
+        error_share = len(errors) / error_share_base
+        if error_share > ceilings.max_error_share:
+            reasons.append(
+                f"error share {error_share:.2f} exceeds ceiling "
+                f"{ceilings.max_error_share:.2f}"
+            )
 
     rate: float | None = None
     interval: tuple[float, float] | None = None
@@ -204,4 +210,5 @@ def build_row(
         complete=not reasons,
         incomplete_reasons=reasons,
         errors=[e.to_dict() for e in errors],
+        not_evaluable_runs=[e.to_dict() for e in not_evaluable],
     )

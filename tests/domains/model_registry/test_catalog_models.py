@@ -2,8 +2,10 @@
 
 from rhoai_mcp.domains.model_registry.catalog_models import (
     CatalogBenchmarkContent,
+    CatalogDeploymentConfig,
     CatalogModel,
     CatalogModelArtifact,
+    CatalogPerfArtifact,
     CatalogSource,
 )
 
@@ -191,3 +193,111 @@ class TestCatalogBenchmarkContent:
 
         assert content.has_benchmark_content is False
         assert content.sections == []
+
+
+class TestCatalogPerfArtifact:
+    """Test CatalogPerfArtifact model."""
+
+    def test_perf_minimal(self) -> None:
+        """Test creating a perf artifact with only identity fields."""
+        perf = CatalogPerfArtifact(
+            model_id="RedHatAI/gemma-4-26B-A4B-it",
+            hardware_type="H100",
+            hardware_count=1,
+        )
+
+        assert perf.model_id == "RedHatAI/gemma-4-26B-A4B-it"
+        assert perf.hardware_type == "H100"
+        assert perf.hardware_count == 1
+        assert perf.hardware_configuration is None
+        assert perf.ttft_mean is None
+        assert perf.itl_p99 is None
+        assert perf.e2e_p95 is None
+        assert perf.tps_mean is None
+        assert perf.vllm_args is None
+        assert perf.max_model_len is None
+        assert perf.server_image is None
+        assert perf.entrypoint is None
+
+    def test_perf_full(self) -> None:
+        """Test creating a perf artifact with all fields populated."""
+        percentiles = {f"{p}_{s}": 100.0 for p in ("ttft", "itl", "e2e", "tps")
+                       for s in ("mean", "p90", "p95", "p99")}
+        perf = CatalogPerfArtifact(
+            model_id="RedHatAI/gemma-4-26B-A4B-it",
+            hardware_type="H100",
+            hardware_count=2,
+            hardware_configuration="H100 x 2",
+            framework_type="vllm",
+            framework_version="3.5.0-ea.2",
+            mean_input_tokens=524.9,
+            mean_output_tokens=256.0,
+            requests_per_second=7.0,
+            use_case="chat",
+            deployment_type="local",
+            scenario_id="c31a8cd8",
+            config_id="0969d920",
+            cold_start_time_to_load_seconds=258.9,
+            vllm_args=["--tensor-parallel-size=2"],
+            max_model_len=None,
+            server_image="registry.redhat.io/rhaii/vllm-cuda-rhel9:3.5.0",
+            entrypoint="vllm serve /models",
+            **percentiles,
+        )
+
+        assert perf.hardware_configuration == "H100 x 2"
+        assert perf.framework_version == "3.5.0-ea.2"
+        assert perf.ttft_p99 == 100.0
+        assert perf.cold_start_time_to_load_seconds == 258.9
+        assert perf.vllm_args == ["--tensor-parallel-size=2"]
+        assert len(percentiles) == 16  # all 16 percentile fields accepted
+
+
+class TestCatalogDeploymentConfig:
+    """Test CatalogDeploymentConfig model."""
+
+    def test_config_minimal(self) -> None:
+        """Test creating a deployment config with only the model name."""
+        config = CatalogDeploymentConfig(model_name="granite-3b")
+
+        assert config.model_name == "granite-3b"
+        assert config.storage_uri is None
+        assert config.size is None
+        assert config.tensor_type is None
+        assert config.min_vram_gb is None
+        assert config.variant_group_id is None
+        assert config.validated_on is None
+        assert config.tasks == []
+        assert config.validated_tasks == []
+        assert config.vllm_args is None
+        assert config.max_model_len is None
+        assert config.server_image is None
+        assert config.perf_artifacts == []
+        assert config.deployment_template is None
+
+    def test_config_full(self) -> None:
+        """Test creating a deployment config with all fields."""
+        perf = CatalogPerfArtifact(
+            model_id="RedHatAI/gemma-4-26B-A4B-it",
+            hardware_type="H100",
+            hardware_count=2,
+        )
+        config = CatalogDeploymentConfig(
+            model_name="RedHatAI/gemma-4-26B-A4B-it",
+            storage_uri="oci://registry.redhat.io/rhai/modelcar-gemma:3.0",
+            size="26.5B params",
+            tensor_type="BF16",
+            min_vram_gb=59.4,
+            variant_group_id="4bd338cf",
+            validated_on=["RHOAI 3.5", "vLLM 0.24.0"],
+            tasks=["text-to-text", "tool-calling"],
+            validated_tasks=["tool-calling"],
+            vllm_args=["--trust-remote-code"],
+            max_model_len=32768,
+            server_image="registry.redhat.io/rhaii/vllm-cuda-rhel9:3.5.0",
+            perf_artifacts=[perf],
+        )
+
+        assert config.min_vram_gb == 59.4
+        assert config.validated_on == ["RHOAI 3.5", "vLLM 0.24.0"]
+        assert config.perf_artifacts[0].hardware_type == "H100"

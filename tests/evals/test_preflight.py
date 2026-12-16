@@ -34,6 +34,7 @@ def _call(
     *,
     outcome: str = "success",
     error: str | None = None,
+    result_text: str = "ok",
     call_id: str = "call_1",
 ) -> ToolCallRecord:
     return ToolCallRecord(
@@ -43,7 +44,7 @@ def _call(
         arguments={},
         kind="mcp",
         turn_index=0,
-        result_text="ok",
+        result_text=result_text,
         structured_result={},
         outcome=outcome,
         error=error,
@@ -165,6 +166,17 @@ class TestCheckToolResultRoundtrip:
         assert r.status == "fail"
         assert "model_failure" in r.detail
         assert "no successful MCP tool call" not in r.detail
+
+    def test_failed_call_with_no_error_uses_result_text(self) -> None:
+        """ToolReturnPart failures leave error=None; the cause is in result_text instead."""
+        r = pf.check_tool_result_roundtrip(
+            _outcome(
+                tool_calls=[_call(outcome="failed", error=None, result_text="server error: 503")],
+                final_output="",
+            )
+        )
+        assert r.status == "fail"
+        assert "server error: 503" in r.detail
 
 
 class TestCheckParallelToolCalls:

@@ -162,7 +162,9 @@ def check_tool_result_roundtrip(o: ScenarioOutcome) -> CheckResult:
         failed = [c for c in o.tool_calls if c.outcome != "success"]
         detail = f"no successful MCP tool call (calls: {names}"
         if failed:
-            detail += f"; failed: {[(c.name, c.error) for c in failed][:3]}"
+            detail += (
+                f"; failed: {[(c.name, c.error or c.result_text or c.outcome) for c in failed][:3]}"
+            )
         return CheckResult("tool_result_roundtrip", "fail", detail + ")")
     if not o.final_output:
         return CheckResult("tool_result_roundtrip", "fail", "no final output after the tool turn")

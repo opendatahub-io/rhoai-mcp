@@ -189,7 +189,7 @@ endif
 	uv run --group eval pytest evals/scenarios/test_$(SCENARIO).py -v --tb=short
 
 eval-preflight: ## Run harness-stack pre-flight for all models or a subset (MODELS=id1,id2)
-	uv run --group skill-eval python -m evals.agent.preflight $(if $(MODELS),--models $(MODELS),)
+	uv run --group skill-eval python -m evals.agent.preflight $(if $(MODELS),--models "$(MODELS)",)
 
 eval-report: ## Show latest eval run summary
 	uv run --group eval python -m evals.reporting.cli summary

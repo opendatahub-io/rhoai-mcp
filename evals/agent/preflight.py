@@ -181,6 +181,19 @@ def check_parallel_tool_calls(o: ScenarioOutcome) -> CheckResult:
         )
     if o.outcome != OUTCOME_EVALUATED:
         return CheckResult("parallel_tool_calls", "fail", f"outcome={o.outcome}")
+    by_turn: dict[int, list[ToolCallRecord]] = {}
+    for c in o.tool_calls:
+        by_turn.setdefault(c.turn_index, []).append(c)
+    for turn, calls in sorted(by_turn.items()):
+        if len(calls) >= 2:
+            non_success = [c for c in calls if c.outcome != "success"]
+            if non_success:
+                failed_names = sorted({c.name for c in non_success})
+                return CheckResult(
+                    "parallel_tool_calls",
+                    "fail",
+                    f"parallel batch at turn {turn} had non-success call(s): {failed_names}",
+                )
     successful = _successful_calls(o)
     names = {c.name for c in successful}
     if len(names) >= 2:

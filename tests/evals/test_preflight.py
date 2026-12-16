@@ -211,6 +211,19 @@ class TestCheckParallelToolCalls:
         assert "model_failure" in r.detail
         assert "no successful tool call" not in r.detail
 
+    def test_retried_call_in_parallel_batch_fails(self) -> None:
+        """A retried call in a multi-call turn must fail, not be silently filtered out."""
+        r = pf.check_parallel_tool_calls(
+            _outcome(
+                tool_calls=[
+                    _call("list_projects"),
+                    _call("list_serving_runtimes", call_id="call_2", outcome="retried"),
+                ]
+            )
+        )
+        assert r.status == "fail"
+        assert "parallel batch" in r.detail
+
 
 class TestRunScenario:
     async def test_exception_from_run_conversation_returns_scenario_outcome(

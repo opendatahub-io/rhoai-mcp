@@ -314,3 +314,149 @@ class TestInferenceClientDiagnostics:
         mock_pod.status.conditions = None
 
         assert client._is_pod_ready(mock_pod) is False
+
+
+class TestMergeVllmArgs:
+    """Test the _merge_vllm_args helper (Story 4, RHAI-150851)."""
+
+    def _merge(
+        self,
+        catalog_args: list[str] | None,
+        extra_args: list[str] | None,
+        tensor_parallel: int,
+    ) -> list[str]:
+        from rhoai_mcp.domains.inference.client import _merge_vllm_args
+
+        return _merge_vllm_args(catalog_args, extra_args, tensor_parallel)
+
+    def test_empty_yields_empty(self) -> None:
+        """No catalog args, no user args, tp=1 → no args at all."""
+        assert self._merge(None, None, 1) == []
+        assert self._merge([], [], 1) == []
+
+    def test_catalog_args_pass_through_at_tp1(self) -> None:
+        """Catalog args surface verbatim when tp=1 (minus any tp flag)."""
+        args = self._merge(["--trust-remote-code", "--served-model-name", "m"], None, 1)
+
+        assert args == ["--trust-remote-code", "--served-model-name", "m"]
+
+    def test_catalog_tp_flag_normalized_to_tensor_parallel(self) -> None:
+        """A catalog --tensor-parallel-size=X is replaced by the planner tp."""
+        args = self._merge(
+            ["--trust-remote-code", "--tensor-parallel-size=2", "--max-model-len=-1"],
+            None,
+            4,
+        )
+
+        assert args == [
+            "--trust-remote-code",
+            "--max-model-len=-1",
+            "--tensor-parallel-size",
+            "4",
+        ]
+
+    def test_tp_space_form_stripped(self) -> None:
+        """--tensor-parallel-size 2 (space form) is stripped too."""
+        args = self._merge(["--tensor-parallel-size", "2", "--trust-remote-code"], None, 1)
+
+        assert args == ["--trust-remote-code"]
+
+    def test_extra_args_override_only_matching_flags(self) -> None:
+        """User args override only the flags they provide; others persist."""
+        args = self._merge(
+            ["--trust-remote-code", "--max-model-len=-1"],
+            ["--dtype", "bfloat16"],
+            1,
+        )
+
+        assert args == ["--trust-remote-code", "--max-model-len=-1", "--dtype", "bfloat16"]
+
+    def test_extra_args_override_catalog_flag(self) -> None:
+        """A user flag replaces the same catalog flag (both forms)."""
+        args = self._merge(
+            ["--max-model-len=-1", "--trust-remote-code"],
+            ["--max-model-len", "32768"],
+            1,
+        )
+
+        assert args == ["--trust-remote-code", "--max-model-len", "32768"]
+
+    def test_extra_args_tp_still_normalized(self) -> None:
+        """Planner tp applies even over user args (tp > 1 wins)."""
+        args = self._merge(
+            ["--trust-remote-code"],
+            ["--tensor-parallel-size=8"],
+            2,
+        )
+
+        assert args == ["--trust-remote-code", "--tensor-parallel-size", "2"]
+
+
+class TestBuildInferenceServiceCrArgs:
+    """Test the CR builder's arg handling (Story 4, RHAI-150851)."""
+
+    def _build(self, **kwargs: Any) -> dict[str, Any]:
+        from rhoai_mcp.domains.inference.models import InferenceServiceCreate
+
+        defaults: dict[str, Any] = {
+            "name": "test-model",
+            "namespace": "test-ns",
+            "runtime": "vllm-runtime",
+            "model_format": "pytorch",
+            "storage_uri": "oci://registry/model:v1",
+        }
+        client = InferenceClient(MagicMock())
+        request = InferenceServiceCreate(**{**defaults, **kwargs})
+        return client._build_inference_service_cr(request)
+
+    def test_legacy_tp_only(self) -> None:
+        """No catalog args, tp=2 → today's behavior: tp flag only."""
+        cr = self._build(tensor_parallel=2)
+
+        assert cr["spec"]["predictor"]["model"]["args"] == ["--tensor-parallel-size", "2"]
+
+    def test_legacy_no_args_at_tp1(self) -> None:
+        """No catalog args, tp=1 → no args key at all (regression guard)."""
+        cr = self._build(tensor_parallel=1)
+
+        assert "args" not in cr["spec"]["predictor"]["model"]
+
+    def test_catalog_args_surface_at_tp1(self) -> None:
+        """Catalog args appear even when tp=1."""
+        cr = self._build(
+            tensor_parallel=1,
+            catalog_args=["--trust-remote-code", "--served-model-name", "m"],
+        )
+
+        assert cr["spec"]["predictor"]["model"]["args"] == [
+            "--trust-remote-code",
+            "--served-model-name",
+            "m",
+        ]
+
+    def test_catalog_args_tp_appended(self) -> None:
+        """Catalog args + tp>1 → merged with the planner tp."""
+        cr = self._build(
+            tensor_parallel=2,
+            catalog_args=["--trust-remote-code", "--tensor-parallel-size=2"],
+        )
+
+        assert cr["spec"]["predictor"]["model"]["args"] == [
+            "--trust-remote-code",
+            "--tensor-parallel-size",
+            "2",
+        ]
+
+    def test_extra_args_override_matching_catalog_flags(self) -> None:
+        """User args override matching flags in the built CR; others persist."""
+        cr = self._build(
+            tensor_parallel=1,
+            catalog_args=["--trust-remote-code"],
+            extra_args=["--dtype", "bfloat16"],
+        )
+
+        assert cr["spec"]["predictor"]["model"]["args"] == [
+            "--trust-remote-code",
+            "--dtype",
+            "bfloat16",
+        ]

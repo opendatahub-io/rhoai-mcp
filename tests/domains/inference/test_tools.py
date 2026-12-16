@@ -6,9 +6,35 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from rhoai_mcp.domains.model_registry.catalog_models import (
+    CatalogDeploymentConfig,
     CatalogModel,
     CatalogModelArtifact,
+    CatalogPerfArtifact,
 )
+
+
+def _make_catalog_config(
+    storage_uri: str = "oci://registry.redhat.io/rhai/modelcar-test:3.0",
+) -> CatalogDeploymentConfig:
+    """Build a CatalogDeploymentConfig shaped like live catalog data."""
+    return CatalogDeploymentConfig(
+        model_name="RedHatAI/gemma-4-26B-A4B-it",
+        storage_uri=storage_uri,
+        size="26.5B params",
+        tensor_type="BF16",
+        min_vram_gb=59.4,
+        validated_on=["RHOAI 3.5", "vLLM 0.24.0"],
+        tasks=["text-generation"],
+        vllm_args=["--trust-remote-code", "--tensor-parallel-size=2"],
+        server_image="registry.redhat.io/rhaii-early-access/vllm-cuda-rhel9:3.5.0",
+        perf_artifacts=[
+            CatalogPerfArtifact(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                hardware_type="H100",
+                hardware_count=2,
+            )
+        ],
+    )
 
 
 def _register_tools(mock_server: MagicMock) -> dict[str, Any]:
@@ -78,9 +104,9 @@ class TestPrepareModelDeploymentCatalogLookup:
         registered_tools = _register_tools(mock_server)
 
         with patch(
-            "rhoai_mcp.domains.inference.tools._resolve_catalog_storage_uri",
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
             new_callable=AsyncMock,
-            return_value="oci://registry.redhat.io/rhoai/granite-8b:latest",
+            return_value=_make_catalog_config(storage_uri="oci://registry.redhat.io/rhoai/granite-8b:latest"),
         ):
             result = await registered_tools["prepare_model_deployment"](
                 namespace="medical-llm",
@@ -101,7 +127,7 @@ class TestPrepareModelDeploymentCatalogLookup:
         registered_tools = _register_tools(mock_server)
 
         with patch(
-            "rhoai_mcp.domains.inference.tools._resolve_catalog_storage_uri",
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -113,6 +139,78 @@ class TestPrepareModelDeploymentCatalogLookup:
         warnings = result.get("warnings") or []
         assert any("No storage_uri provided" in w for w in warnings)
         assert result["suggested_deploy_params"]["storage_uri"] is None
+
+
+class TestPrepareModelDeploymentCatalogInformed:
+    """Catalog-informed prepare_model_deployment (Story 4, RHAI-150851)."""
+
+    @pytest.fixture
+    def mock_server(self) -> MagicMock:
+        """Create a mock server with k8s client."""
+        server = MagicMock()
+        server.get_k8s = MagicMock(return_value=server.k8s)
+        server.config.model_registry_enabled = True
+        mock_runtime = MagicMock()
+        mock_runtime.metadata.name = "vllm-runtime"
+        mock_runtime.metadata.annotations = {"openshift.io/display-name": "vLLM"}
+        mock_runtime.spec = {
+            "supportedModelFormats": [{"name": "pytorch"}],
+            "multiModel": False,
+        }
+        server.k8s.list_resources.return_value = [mock_runtime]
+        return server
+
+    async def test_catalog_overrides_heuristics(self, mock_server: MagicMock) -> None:
+        """Catalog data overrides name-regex and size-table estimates."""
+        registered_tools = _register_tools(mock_server)
+        config = _make_catalog_config()
+
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=config,
+        ):
+            result = await registered_tools["prepare_model_deployment"](
+                namespace="medical-llm",
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+            )
+
+        # Sizing from the catalog, not the size table
+        assert result["model_info"]["params_billion"] == 26.5
+        assert result["resource_requirements"]["min_gpu_memory_gb"] == 59
+        # Storage URI came from the same catalog fetch
+        assert result["suggested_deploy_params"]["storage_uri"] == config.storage_uri
+        # Suggested params carry tensor parallelism
+        assert result["suggested_deploy_params"]["tensor_parallel"] >= 1
+        # Catalog provenance block present
+        assert result["catalog_data"]["tensor_type"] == "BF16"
+        assert result["catalog_data"]["min_vram_gb"] == 59.4
+        assert result["catalog_data"]["validated_on"] == ["RHOAI 3.5", "vLLM 0.24.0"]
+
+    async def test_fallback_regression_no_catalog_model(
+        self, mock_server: MagicMock
+    ) -> None:
+        """Non-catalog models: response identical to the heuristic path."""
+        registered_tools = _register_tools(mock_server)
+
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            result = await registered_tools["prepare_model_deployment"](
+                namespace="medical-llm",
+                model_id="meta-llama/Llama-3.1-8B-Instruct",
+                storage_uri="s3://bucket/model",
+            )
+
+        assert "catalog_data" not in result
+        assert result["model_info"]["params_billion"] == 8.0  # name-regex estimate
+        assert result["suggested_deploy_params"]["storage_uri"] == "s3://bucket/model"
+        # Heuristic path unchanged: no tensor_parallel=0 or catalog artifacts
+        assert result["suggested_deploy_params"]["tensor_parallel"] == result[
+            "suggested_deploy_params"
+        ]["gpu_count"]
 
 
 class TestPrepareModelDeploymentOciValidation:

@@ -1895,3 +1895,274 @@ class TestClientFactory:
             "http://localhost:8000",
             timeout=120.0,
         )
+
+
+class TestExecuteDeploymentCatalogInformed:
+    """Catalog-informed execute_deployment (Story 4, RHAI-150851)."""
+
+    def _make_catalog_config(self) -> Any:
+        """Build a CatalogDeploymentConfig shaped like live catalog data."""
+        from rhoai_mcp.domains.model_registry.catalog_models import (
+            CatalogDeploymentConfig,
+            CatalogPerfArtifact,
+        )
+
+        return CatalogDeploymentConfig(
+            model_name="RedHatAI/gemma-4-26B-A4B-it",
+            storage_uri="oci://registry.redhat.io/rhai/modelcar-gemma:3.0",
+            size="26.5B params",
+            tensor_type="BF16",
+            min_vram_gb=59.4,
+            validated_on=["RHOAI 3.5", "vLLM 0.24.0"],
+            tasks=["text-generation"],
+            vllm_args=[
+                "--served-model-name",
+                "RedHatAI/gemma-4-26B-A4B-it",
+                "--trust-remote-code",
+                "--tensor-parallel-size=2",
+                "--max-model-len=-1",
+            ],
+            server_image="registry.redhat.io/rhaii-early-access/vllm-cuda-rhel9:3.5.0-ea.2",
+            perf_artifacts=[
+                CatalogPerfArtifact(
+                    model_id="RedHatAI/gemma-4-26B-A4B-it",
+                    hardware_type="H100",
+                    hardware_count=2,
+                )
+            ],
+        )
+
+    def _make_ready_isvc(self) -> MagicMock:
+        mock_isvc = MagicMock()
+        mock_isvc.status.value = "Ready"
+        mock_isvc.metadata.name = "gemma-4-26b-a4b-it"
+        mock_isvc.metadata.namespace = "my-project"
+        mock_isvc.metadata.to_source_dict.return_value = {
+            "kind": "InferenceService",
+            "name": "gemma-4-26b-a4b-it",
+        }
+        return mock_isvc
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_catalog_informed_deployment(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """Catalog args land on the CR request; response marks catalog_informed."""
+        mock_inference_cls.return_value.deploy_model.return_value = self._make_ready_isvc()
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=self._make_catalog_config(),
+        ), patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/gemma:latest",
+                gpu_count=2,
+                gpu_type="H100",
+                tensor_parallel=2,
+            )
+
+        request = mock_inference_cls.return_value.deploy_model.call_args[0][0]
+        assert request.catalog_args == [
+            "--served-model-name",
+            "RedHatAI/gemma-4-26B-A4B-it",
+            "--trust-remote-code",
+            "--tensor-parallel-size=2",
+            "--max-model-len=-1",
+        ]
+        assert result["deployed"] is True
+        assert result["catalog_informed"] is True
+        assert result["catalog_source"]["tensor_type"] == "BF16"
+        assert result["catalog_source"]["min_vram_gb"] == 59.4
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_use_catalog_false_forces_legacy(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """use_catalog=False skips the catalog entirely (A/B lever)."""
+        mock_inference_cls.return_value.deploy_model.return_value = self._make_ready_isvc()
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+        ) as mock_fetch, patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/gemma:latest",
+                gpu_count=2,
+                gpu_type="H100",
+                use_catalog=False,
+            )
+
+        mock_fetch.assert_not_awaited()
+        request = mock_inference_cls.return_value.deploy_model.call_args[0][0]
+        assert request.catalog_args is None
+        assert result.get("catalog_informed") is not True
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_no_catalog_model_deploys_legacy(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """A model absent from the catalog deploys with today's behavior."""
+        mock_inference_cls.return_value.deploy_model.return_value = self._make_ready_isvc()
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=None,
+        ), patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="meta-llama/Llama-3.1-8B-Instruct",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/llama:latest",
+                gpu_count=2,
+                gpu_type="H100",
+                tensor_parallel=2,
+            )
+
+        request = mock_inference_cls.return_value.deploy_model.call_args[0][0]
+        assert request.catalog_args is None
+        assert request.tensor_parallel == 2
+        assert result["deployed"] is True
+        assert result.get("catalog_informed") is not True
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_storage_uri_falls_back_to_catalog(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """Omitted storage_uri resolves from the catalog's model artifact."""
+        mock_inference_cls.return_value.deploy_model.return_value = self._make_ready_isvc()
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=self._make_catalog_config(),
+        ), patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri=None,
+                gpu_count=2,
+                gpu_type="H100",
+            )
+
+        request = mock_inference_cls.return_value.deploy_model.call_args[0][0]
+        assert request.storage_uri == "oci://registry.redhat.io/rhai/modelcar-gemma:3.0"
+        assert result["deployed"] is True
+
+    def test_storage_uri_missing_without_catalog_is_error(self) -> None:
+        """No storage_uri and no catalog match → clear error before deploy."""
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="meta-llama/Llama-3.1-8B-Instruct",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri=None,
+                gpu_count=1,
+                gpu_type="H100",
+            )
+
+        assert "error" in result
+        assert "storage_uri" in result["error"]
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_vram_cross_check_warns(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """Plan VRAM below the model's min_vram_gb surfaces a warning."""
+        mock_isvc = self._make_ready_isvc()
+        mock_inference_cls.return_value.deploy_model.return_value = mock_isvc
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=self._make_catalog_config(),
+        ), patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            result = tool(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/gemma:latest",
+                gpu_count=1,
+                gpu_type="A100-40",  # 40 GB < min_vram_gb 59.4
+            )
+
+        assert result["deployed"] is True
+        warnings = result.get("warnings") or []
+        assert any("min_vram" in w or "VRAM" in w for w in warnings)
+
+    @patch("rhoai_mcp.domains.inference.client.InferenceClient")
+    def test_extra_vllm_args_forwarded(
+        self, mock_inference_cls: MagicMock
+    ) -> None:
+        """Explicit extra_vllm_args replace catalog args on the request."""
+        mock_inference_cls.return_value.deploy_model.return_value = self._make_ready_isvc()
+
+        mock_mcp = _make_mock_mcp()
+        with patch(
+            "rhoai_mcp.domains.inference.tools._get_catalog_deployment_config",
+            new_callable=AsyncMock,
+            return_value=self._make_catalog_config(),
+        ), patch(
+            "rhoai_mcp.composites.planner.tools.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            register_tools(mock_mcp, _make_mock_server_with_k8s())
+            tool = mock_mcp._registered_tools["execute_deployment"]
+            tool(
+                model_id="RedHatAI/gemma-4-26B-A4B-it",
+                namespace="my-project",
+                runtime="vllm-cuda-runtime",
+                storage_uri="oci://quay.io/rhoai/gemma:latest",
+                gpu_count=2,
+                gpu_type="H100",
+                tensor_parallel=2,
+                extra_vllm_args=["--dtype", "bfloat16"],
+            )
+
+        request = mock_inference_cls.return_value.deploy_model.call_args[0][0]
+        assert request.extra_args == ["--dtype", "bfloat16"]

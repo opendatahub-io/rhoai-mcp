@@ -1,6 +1,7 @@
 """MCP Tools for Model Serving (InferenceService) operations."""
 
 import logging
+import math
 import re
 import shlex
 from typing import TYPE_CHECKING, Any
@@ -110,6 +111,87 @@ async def _resolve_catalog_storage_uri(
         )
 
     return None
+
+
+async def _get_catalog_deployment_config(
+    config: "RHOAIConfig", k8s: Any, model_id: str, hardware: str | None = None
+) -> Any:
+    """Best-effort Model Catalog deployment-config lookup for a model.
+
+    Wraps discovery, API-type probing, and
+    ModelCatalogClient.get_model_deployment_config(). Returns the
+    CatalogDeploymentConfig when the model is in the catalog, or None in
+    every other case (catalog disabled, non-catalog API, model unknown,
+    transient failure) so callers fall back to heuristics.
+
+    Args:
+        config: Server configuration with model registry settings.
+        k8s: K8s client for discovery.
+        model_id: Model identifier (e.g., "RedHatAI/gemma-4-26B-A4B-it").
+        hardware: Optional hardware filter selecting which perf row
+            supplies the validated vLLM args (e.g., "H100").
+
+    Returns:
+        CatalogDeploymentConfig or None.
+    """
+    if not config.model_registry_enabled:
+        return None
+
+    try:
+        import rhoai_mcp.domains.model_registry.tools as mr_tools
+        from rhoai_mcp.config import ModelRegistryDiscoveryMode
+        from rhoai_mcp.domains.model_registry.catalog_client import ModelCatalogClient
+        from rhoai_mcp.domains.model_registry.discovery import (
+            ModelRegistryDiscovery,
+            probe_api_type,
+        )
+        from rhoai_mcp.domains.model_registry.tools import (
+            _cached_api_type,
+            _cached_discovery_url,
+            _create_cached_catalog_discovery,
+        )
+
+        api_type = _cached_api_type
+        url = _cached_discovery_url
+        requires_auth = False
+
+        # If cache isn't populated, run discovery (same flow as
+        # _resolve_catalog_storage_uri, whose cache this shares)
+        if api_type is None or url is None:
+            url = config.model_registry_url
+
+            if config.model_registry_discovery_mode == ModelRegistryDiscoveryMode.AUTO:
+                discovery = ModelRegistryDiscovery(k8s)
+                result = await discovery.discover_with_port_forward(fallback_url=url)
+                if result:
+                    url = result.url
+                    requires_auth = result.requires_auth
+                    if result.api_type != "unknown":
+                        api_type = result.api_type
+
+            if not api_type or api_type == "unknown":
+                api_type = await probe_api_type(url, config, requires_auth)
+
+            # Populate the cache so subsequent calls are fast
+            if api_type not in (None, "unknown") and url:
+                mr_tools._cached_api_type = api_type
+                mr_tools._cached_discovery_url = url
+                mr_tools._cached_requires_auth = requires_auth
+
+        if api_type != "model_catalog" or not url:
+            return None
+
+        discovery_result = _create_cached_catalog_discovery(url)
+
+        async with ModelCatalogClient(config, discovery_result) as client:
+            return await client.get_model_deployment_config(model_id, hardware=hardware)
+    except Exception as e:
+        logger.warning(
+            "Could not resolve catalog deployment config for model '%s': %s",
+            model_id,
+            e,
+        )
+        return None
 
 
 def _extract_oci_registry(uri: str) -> str | None:
@@ -530,6 +612,20 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
         else:
             model_format = model_info.get("format", "pytorch")
 
+        # Step 1b: Catalog deployment config — overrides heuristics when present
+        catalog_config = await _get_catalog_deployment_config(
+            server.config, server.get_k8s(ctx), model_id
+        )
+        if catalog_config:
+            if catalog_config.size:
+                size_match = re.search(r"([\d.]+)\s*[Bb]\b", catalog_config.size)
+                if size_match:
+                    model_info["params_billion"] = float(size_match.group(1))
+            if catalog_config.tasks:
+                model_info["is_llm"] = any(
+                    t in ("text-generation", "text-to-text") for t in catalog_config.tasks
+                )
+
         # Step 2: Get available runtimes (including templates)
         client = InferenceClient(server.get_k8s(ctx))
         runtimes = client.list_serving_runtimes(namespace, include_templates=True)
@@ -582,6 +678,14 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
 
         # Step 4: Resource estimation
         resource_requirements = _estimate_serving_resources(model_info)
+        # Catalog VRAM is measured, not estimated: use it in preference to the
+        # size-table heuristic (Story 4, RHAI-150851)
+        if catalog_config and catalog_config.min_vram_gb:
+            resource_requirements["min_gpu_memory_gb"] = int(catalog_config.min_vram_gb)
+            resource_requirements["gpu"] = max(
+                1,
+                math.ceil(catalog_config.min_vram_gb / 80),  # H100-class VRAM baseline
+            )
 
         # Step 5: Check GPU availability
         try:
@@ -599,13 +703,10 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
         except Exception as e:
             warnings.append(f"Could not check GPU availability: {type(e).__name__}")
 
-        # Step 6: Resolve storage_uri from catalog if not provided
-        if not storage_uri:
-            resolved_uri = await _resolve_catalog_storage_uri(
-                server.config, server.get_k8s(ctx), model_id
-            )
-            if resolved_uri:
-                storage_uri = resolved_uri
+        # Step 6: Resolve storage_uri from the catalog config (same fetch as
+        # step 1b) or the legacy URI-only lookup when no config was found
+        if not storage_uri and catalog_config:
+            storage_uri = catalog_config.storage_uri
 
         # Step 7: Validate storage if provided
         storage_valid = True
@@ -648,6 +749,7 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
             "min_replicas": 1,
             "max_replicas": 1,
             "gpu_count": resource_requirements.get("gpu", 0),
+            "tensor_parallel": resource_requirements.get("gpu", 0),
             "memory_request": resource_requirements.get("memory", "4Gi"),
             "memory_limit": resource_requirements.get("memory_limit", "8Gi"),
         }
@@ -681,6 +783,19 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
             "template_to_instantiate": template_to_instantiate,
             "next_action": next_action,
             "suggested_deploy_params": suggested_params,
+            **(
+                {
+                    "catalog_data": {
+                        "validated_on": catalog_config.validated_on,
+                        "tensor_type": catalog_config.tensor_type,
+                        "min_vram_gb": catalog_config.min_vram_gb,
+                        "server_image": catalog_config.server_image,
+                        "validated_configs": len(catalog_config.perf_artifacts),
+                    }
+                }
+                if catalog_config
+                else {}
+            ),
         }
 
     @mcp.tool()

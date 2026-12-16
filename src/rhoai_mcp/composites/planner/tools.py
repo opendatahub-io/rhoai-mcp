@@ -821,12 +821,14 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
         model_id: str,
         namespace: str,
         runtime: str,
-        storage_uri: str,
-        gpu_count: int,
-        gpu_type: str,
+        storage_uri: str | None = None,
+        gpu_count: int = 1,
+        gpu_type: str = "H100",
         tensor_parallel: int = 1,
         replicas: int = 1,
         display_name: str | None = None,
+        extra_vllm_args: list[str] | None = None,
+        use_catalog: bool = True,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Deploy the chosen model configuration to RHOAI.
@@ -834,6 +836,15 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
         Creates a KServe InferenceService using the parameters resolved
         by plan_deployment. Should only be called after the customer has
         reviewed and confirmed the deployment plan.
+
+        When the model is in the Red Hat AI Model Catalog (and
+        use_catalog=True, the default), the deployment is informed by the
+        catalog: validated vLLM serving args from the model's
+        performance-metrics artifacts, the modelcar storage URI when
+        storage_uri is omitted, and a VRAM cross-check against the
+        model's validated min_vram_gb. Explicit extra_vllm_args override
+        matching catalog flags. Models not in the catalog deploy exactly
+        as before.
 
         The InferenceService may take several minutes to reach Ready state.
         After calling this tool, use get_inference_service to monitor
@@ -844,12 +855,18 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
                 Used to generate the deployment name.
             namespace: Target RHOAI project namespace.
             runtime: Serving runtime name (from plan_deployment).
-            storage_uri: Model location (s3://, pvc://, or oci://).
+            storage_uri: Model location (s3://, pvc://, or oci://). When
+                omitted, resolved from the Model Catalog when available.
             gpu_count: Total number of GPUs per replica.
-            gpu_type: GPU type (e.g., H100, A100-80). Used for memory estimation.
+            gpu_type: GPU type (e.g., H100, A100-80). Used for memory
+                estimation and to select the catalog's validated config.
             tensor_parallel: Tensor parallelism degree (default: 1).
             replicas: Number of replicas (default: 1).
             display_name: Human-readable display name for the deployment.
+            extra_vllm_args: Explicit vLLM args; override matching catalog
+                flags (e.g., ["--max-model-len", "32768"]).
+            use_catalog: Consult the Model Catalog for validated serving
+                args (default: True). Set False to force legacy behavior.
 
         Returns:
             Deployment status including name, namespace, and current state.
@@ -882,6 +899,7 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
 
         from rhoai_mcp.domains.inference.client import InferenceClient
         from rhoai_mcp.domains.inference.models import InferenceServiceCreate
+        from rhoai_mcp.domains.inference.tools import _get_catalog_deployment_config
 
         name = _make_deployment_name(model_id)
         memory_per_replica = _gpu_memory_for_type(gpu_type, gpu_count)
@@ -889,6 +907,51 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
         # CPU: LLM serving is GPU-bound; allocate generous CPU for pre/post-processing
         cpu_request = str(min(gpu_count * 4, 16))
         cpu_limit = str(min(gpu_count * 8, 32))
+
+        # Catalog lookup (best-effort; None for non-catalog models)
+        catalog_config = None
+        if use_catalog:
+            catalog_config = await _get_catalog_deployment_config(
+                server.config, server.get_k8s(ctx), model_id, hardware=gpu_type
+            )
+
+        warnings: list[str] = []
+        catalog_source: dict[str, Any] | None = None
+        catalog_args: list[str] | None = None
+
+        if catalog_config:
+            catalog_args = catalog_config.vllm_args
+            if not storage_uri and catalog_config.storage_uri:
+                storage_uri = catalog_config.storage_uri
+            # VRAM cross-check against the validated minimum
+            if catalog_config.min_vram_gb:
+                vram_gib = next(
+                    (gib for key, gib in _GPU_VRAM_GIB.items() if key.upper() in gpu_type.upper()),
+                    80,
+                )
+                if vram_gib * gpu_count < catalog_config.min_vram_gb:
+                    warnings.append(
+                        f"Plan provides {vram_gib * gpu_count} GB VRAM "
+                        f"({gpu_count} x {gpu_type}) but the catalog validates a minimum of "
+                        f"{catalog_config.min_vram_gb} GB for this model"
+                    )
+            catalog_source = {
+                "validated_on": catalog_config.validated_on,
+                "tensor_type": catalog_config.tensor_type,
+                "min_vram_gb": catalog_config.min_vram_gb,
+                "server_image": catalog_config.server_image,
+                "validated_configs": len(catalog_config.perf_artifacts),
+            }
+
+        if not storage_uri:
+            return {
+                "error": (
+                    "storage_uri is required: no value given and the model is not "
+                    "in the Model Catalog (or the catalog is unavailable)"
+                ),
+                "model_id": model_id,
+                "namespace": namespace,
+            }
 
         request = InferenceServiceCreate(
             name=name,
@@ -905,6 +968,8 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
             memory_limit=memory_per_replica,
             gpu_count=gpu_count,
             tensor_parallel=tensor_parallel,
+            catalog_args=catalog_args,
+            extra_args=extra_vllm_args,
         )
 
         try:
@@ -938,6 +1003,12 @@ def register_tools(mcp: MCPServer, server: RHOAIServer) -> None:
             "status": status,
             "_source": isvc.metadata.to_source_dict(),
         }
+
+        if catalog_config:
+            result["catalog_informed"] = True
+            result["catalog_source"] = catalog_source
+        if warnings:
+            result["warnings"] = warnings
 
         if status == "Ready":
             result["message"] = (

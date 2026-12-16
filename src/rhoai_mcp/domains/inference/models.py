@@ -165,3 +165,15 @@ class InferenceServiceCreate(BaseModel):
     memory_limit: str = Field("8Gi", description="Memory limit")
     gpu_count: int = Field(0, ge=0, description="Number of GPUs")
     tensor_parallel: int = Field(1, ge=1, description="Tensor parallelism degree for vLLM")
+    catalog_args: list[str] | None = Field(
+        None,
+        description=(
+            "Validated vLLM CLI args from the Model Catalog (serving args the "
+            "Red Hat AI validation team confirmed working for this model). Merged "
+            "with tensor_parallel; extra_args override these when given."
+        ),
+    )
+    extra_args: list[str] | None = Field(
+        None,
+        description="Explicit user-provided serving args; when set they replace catalog_args",
+    )

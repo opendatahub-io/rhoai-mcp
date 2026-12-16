@@ -17,6 +17,51 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _strip_flag(args: list[str], flag: str) -> list[str]:
+    """Remove a CLI flag (both `--flag value` and `--flag=value` forms)."""
+    result: list[str] = []
+    skip_next = False
+    for token in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == flag:
+            skip_next = True  # drop the flag and its space-separated value
+            continue
+        if token.startswith(f"{flag}="):
+            continue
+        result.append(token)
+    return result
+
+
+def _merge_vllm_args(
+    catalog_args: list[str] | None,
+    extra_args: list[str] | None,
+    tensor_parallel: int,
+) -> list[str]:
+    """Merge serving args for the InferenceService CR.
+
+    Precedence (Story 4, RHAI-150851):
+    - extra_args (explicit user args) override only the flags they
+      provide; other validated catalog args persist
+    - --tensor-parallel-size is always normalized to the planner-derived
+      tensor_parallel value (both `--flag X` and `--flag=X` forms are
+      stripped first); no tp flag is added when tensor_parallel <= 1
+    - with no catalog and no user args, behavior matches today: only the
+      tp flag when tensor_parallel > 1
+    """
+    base = list(catalog_args) if catalog_args else []
+    if extra_args:
+        for token in extra_args:
+            if token.startswith("--"):
+                base = _strip_flag(base, token.split("=", 1)[0])
+        base = base + list(extra_args)
+    base = _strip_flag(base, "--tensor-parallel-size")
+    if tensor_parallel > 1:
+        base = base + ["--tensor-parallel-size", str(tensor_parallel)]
+    return base
+
+
 class InferenceClient:
     """Client for InferenceService (Model Serving) operations."""
 
@@ -529,8 +574,11 @@ class InferenceClient:
             "storageUri": request.storage_uri,
             "resources": resources,
         }
-        if request.tensor_parallel > 1:
-            model_spec["args"] = ["--tensor-parallel-size", str(request.tensor_parallel)]
+        merged_args = _merge_vllm_args(
+            request.catalog_args, request.extra_args, request.tensor_parallel
+        )
+        if merged_args:
+            model_spec["args"] = merged_args
 
         return {
             "apiVersion": InferenceCRDs.INFERENCE_SERVICE.api_version,

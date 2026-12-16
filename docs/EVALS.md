@@ -411,70 +411,24 @@ RHOAI_EVAL_EVAL_MODEL_BASE_URL=http://localhost:8001/v1
 
 ## CI/CD
 
-The GitHub Actions workflow (`.github/workflows/eval.yml`) runs mock-cluster evals on manual dispatch:
+> **LCS path retired from CI (RHAI-152085).** The `.github/workflows/eval.yml`
+> workflow (the LCS + llama-stack stack) has been removed: the
+> strategy-aligned execution path is the skill-eval suite in `evals/skills/`
+> (per RHAI-150296 / RHAISTRAT-2993), which runs rhoai-mcp over stdio — no
+> compose stack. The scenario tests below remain runnable **locally** and are
+> opt-in: they skip unless `RHOAI_EVAL_LCS_URL` is explicitly configured
+> (environment variable or `.env.eval`; see `docker-compose.eval.yml` and the
+> Makefile `eval-up`/`eval` targets). Known
+> gap in the local path as committed: the compose file references a
+> llama-stack image that is not published upstream; a working variant exists
+> on the closed PR #263 branch.
 
-- **Trigger:** `workflow_dispatch` with `agent_provider`, `agent_model`, `judge_provider`, and `judge_model` inputs
-- **Defaults:** `openai` provider, `gpt-4o-mini` for the agent, `gpt-4o` for the judge
-- **Required secrets:** Depends on provider selection:
-  - OpenAI/vLLM/Azure: `OPENAI_API_KEY`
-  - Anthropic: `ANTHROPIC_API_KEY`
-  - Google: `GOOGLE_API_KEY`
-  - Vertex AI: `VERTEX_PROJECT_ID`, `VERTEX_LOCATION`
-- **Output:** JUnit XML results, JSONL history, and markdown summary uploaded as artifacts
-
-To trigger manually from the GitHub UI or CLI:
-
-```bash
-# Default (OpenAI)
-gh workflow run eval.yml --field agent_model=gpt-4o --field judge_model=gpt-4o
-
-# Anthropic agent, OpenAI judge
-gh workflow run eval.yml \
-  --field agent_provider=anthropic \
-  --field agent_model=claude-sonnet-4-20250514 \
-  --field judge_provider=openai \
-  --field judge_model=gpt-4o
-```
-
-### PR Comment Trigger (`@run_evals`)
-
-Maintainers can trigger evals directly from a pull request by commenting `@run_evals` on the PR. This provides a quick way to validate changes without navigating to the Actions tab.
-
-**Who can trigger:** Repository owners, organization members, and collaborators (based on `author_association`).
-
-**What happens:**
-
-1. The workflow adds an `eyes` reaction to acknowledge the comment
-2. The PR's head branch is checked out (not the default branch)
-3. Evals run using `google-genai` / `gemini-2.0-flash` for both the agent and judge LLMs
-4. Results are posted as a PR comment with the markdown summary table
-5. A `rocket` reaction is added on success, or `thumbsdown` on failure
-
-**Required secret:** `GOOGLE_API_KEY` (Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)).
-
-**Default configuration for `@run_evals`:**
-
-| Setting | Value |
-|---------|-------|
-| Agent provider | `google-genai` |
-| Agent model | `gemini-2.0-flash` |
-| Judge provider | `google-genai` |
-| Judge model | `gemini-2.0-flash` |
-| Cluster mode | `mock` |
-
-The `workflow_dispatch` trigger remains available for full provider/model flexibility.
-
-### CI Result Persistence
-
-Eval results are persisted across CI runs using GitHub Actions cache:
-
-1. **Before evals run**, the workflow restores `evals/results/eval_history.jsonl` from cache using the key pattern `eval-results-{branch}-{run_id}`, falling back to `eval-results-{branch}-` (latest from the same branch), then `eval-results-main-` (baseline from main).
-
-2. **During evals**, each scenario appends a JSONL record to the history file automatically via the `evaluate_and_record` fixture.
-
-3. **After evals**, the workflow generates a summary report and score trend table, posting both to the GitHub Actions step summary. The updated JSONL file is saved back to cache via the `actions/cache` post-action.
-
-This means PR runs can see and compare against results from previous `main` branch runs, making regressions immediately visible in the step summary.
+Historical note: until this retirement, `eval.yml` ran the mock-cluster
+scenario evals in CI — via `workflow_dispatch` with provider/model inputs and
+via a `@run_evals` PR-comment trigger — persisting `evals/results/eval_history.jsonl`
+across runs through the GitHub Actions cache. Those operations no longer exist;
+the local reporting commands in [Result Reporting](#result-reporting) below
+still work against a locally accumulated history file.
 
 ## Result Reporting
 

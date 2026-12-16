@@ -15,6 +15,7 @@ from rhoai_mcp.domains.model_registry.catalog_models import (
     CatalogBenchmarkContent,
     CatalogModel,
     CatalogModelArtifact,
+    CatalogPerfArtifact,
     CatalogSource,
 )
 from rhoai_mcp.domains.model_registry.client import ModelRegistryClient
@@ -422,7 +423,11 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
         - **Model Registry**: Returns structured benchmark metrics (latency,
           throughput, GPU memory) from model version custom properties.
         - **Model Catalog**: Extracts benchmark-relevant sections from the
-          model's README markdown for the agent to interpret.
+          model's README markdown for the agent to interpret. NOTE: for
+          catalog models, structured performance benchmarks (latency and
+          throughput percentiles, validated vLLM args) are preferred via
+          get_model_perf_metrics; this README extraction is a fallback for
+          models without performance-metrics artifacts.
 
         Args:
             model_name: Name of the registered model.
@@ -675,6 +680,104 @@ def register_tools(mcp: MCPServer, server: "RHOAIServer") -> None:
         }
 
     @mcp.tool()
+    async def get_model_perf_metrics(
+        model_name: str,
+        hardware_type: str | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Get structured performance benchmarks for a Model Catalog model.
+
+        Returns validated benchmark rows (model x hardware x workload) with
+        TTFT/ITL/E2E latency and tokens-per-second percentiles, plus the
+        validated vLLM serving args and server image from the Red Hat AI
+        validation runs.
+
+        Without a hardware filter, returns a grouped summary per
+        (hardware_type, hardware_count) combination. Pass hardware_type
+        (e.g., "H100") for per-config detail rows with all percentiles.
+
+        This is the preferred source of benchmark data — get_model_benchmarks
+        README extraction is a fallback for models without
+        performance-metrics artifacts.
+
+        This tool only works when the cluster has a Model Catalog
+        (not a standard Kubeflow Model Registry).
+
+        Args:
+            model_name: Name of the catalog model (e.g.,
+                "RedHatAI/gemma-4-26B-A4B-it").
+            hardware_type: Optional hardware filter (e.g., "H100", "A100-80").
+
+        Returns:
+            Grouped hardware summary (default) or detail rows
+            (hardware_type given), with a clear no-data response for models
+            without performance-metrics artifacts.
+        """
+        if not server.config.model_registry_enabled:
+            return {"error": "Model Registry is disabled"}
+
+        try:
+            api_type, url, requires_auth = await _get_api_type(ctx)
+
+            if api_type != "model_catalog":
+                return {
+                    "error": "This tool requires the Red Hat AI Model Catalog. "
+                    f"The cluster appears to have a standard Model Registry (api_type={api_type})."
+                }
+
+            discovery_result = _create_cached_catalog_discovery(url)
+            async with ModelCatalogClient(server.config, discovery_result) as client:
+                config = await client.get_model_deployment_config(model_name)
+
+        except ModelRegistryConnectionError as e:
+            return {"error": f"Connection failed: {e}"}
+        except ModelRegistryError as e:
+            return {"error": str(e)}
+
+        if config is None:
+            return {"error": f"Model not found in catalog: {model_name}"}
+
+        if not config.perf_artifacts:
+            return {
+                "model_name": model_name,
+                "has_perf_data": False,
+                "message": (
+                    "No performance-metrics artifacts published for this model. "
+                    "README-derived benchmarks may be available via "
+                    "get_model_benchmarks."
+                ),
+            }
+
+        rows = config.perf_artifacts
+        if hardware_type is not None:
+            matching = [row for row in rows if row.hardware_type == hardware_type]
+            return {
+                "model_name": model_name,
+                "hardware_type": hardware_type,
+                "has_perf_data": True,
+                "source": "model_catalog",
+                "count": len(matching),
+                "benchmarks": [_format_perf_row(row) for row in matching],
+                **(
+                    {"message": f"No rows match hardware_type '{hardware_type}'."}
+                    if not matching
+                    else {}
+                ),
+            }
+
+        return {
+            "model_name": model_name,
+            "has_perf_data": True,
+            "source": "model_catalog",
+            "total_configs": len(rows),
+            "hardware_summary": _format_perf_summary(rows),
+            "detail_hint": (
+                "Pass hardware_type (e.g., 'H100') for per-config rows with "
+                "all percentiles and validated vLLM args."
+            ),
+        }
+
+    @mcp.tool()
     async def get_catalog_model_artifacts(
         model_name: str,
         source_id: str | None = None,
@@ -841,7 +944,89 @@ def _format_catalog_benchmark_content(
         "source": content.source,
         "has_benchmark_content": content.has_benchmark_content,
         "sections": content.sections,
+        "note": (
+            "README-derived benchmarks are a fallback. Structured performance "
+            "benchmarks (per-hardware latency/throughput percentiles and validated "
+            "vLLM args) are preferred — see get_model_perf_metrics(model_name=...)."
+        ),
     }
+
+
+def _format_perf_row(row: CatalogPerfArtifact) -> dict[str, Any]:
+    """Format one performance-metrics row for tool response (full detail)."""
+    return {
+        "model_id": row.model_id,
+        "hardware_type": row.hardware_type,
+        "hardware_count": row.hardware_count,
+        "hardware_configuration": row.hardware_configuration,
+        "framework_type": row.framework_type,
+        "framework_version": row.framework_version,
+        "mean_input_tokens": row.mean_input_tokens,
+        "mean_output_tokens": row.mean_output_tokens,
+        "requests_per_second": row.requests_per_second,
+        "use_case": row.use_case,
+        "deployment_type": row.deployment_type,
+        "config_id": row.config_id,
+        "cold_start_time_to_load_seconds": row.cold_start_time_to_load_seconds,
+        "ttft_mean": row.ttft_mean,
+        "ttft_p90": row.ttft_p90,
+        "ttft_p95": row.ttft_p95,
+        "ttft_p99": row.ttft_p99,
+        "itl_mean": row.itl_mean,
+        "itl_p90": row.itl_p90,
+        "itl_p95": row.itl_p95,
+        "itl_p99": row.itl_p99,
+        "e2e_mean": row.e2e_mean,
+        "e2e_p90": row.e2e_p90,
+        "e2e_p95": row.e2e_p95,
+        "e2e_p99": row.e2e_p99,
+        "tps_mean": row.tps_mean,
+        "tps_p90": row.tps_p90,
+        "tps_p95": row.tps_p95,
+        "tps_p99": row.tps_p99,
+        "vllm_args": row.vllm_args,
+        "max_model_len": row.max_model_len,
+        "server_image": row.server_image,
+    }
+
+
+def _summarize(values: list[float | None]) -> dict[str, float | None]:
+    """Compute min/mean/max over non-None values (None-safe)."""
+    present = [v for v in values if v is not None]
+    if not present:
+        return {"min": None, "mean": None, "max": None}
+    return {"min": min(present), "mean": sum(present) / len(present), "max": max(present)}
+
+
+def _format_perf_summary(rows: list[CatalogPerfArtifact]) -> list[dict[str, Any]]:
+    """Group perf rows into a per-(hardware_type, hardware_count) summary.
+
+    Keeps default responses small: a model with 123 rows across 8 hardware
+    combos summarizes to 8 entries instead of 123 detail rows.
+    """
+    grouped: dict[tuple[str, int], list[CatalogPerfArtifact]] = {}
+    for row in rows:
+        grouped.setdefault((row.hardware_type, row.hardware_count), []).append(row)
+
+    summary: list[dict[str, Any]] = []
+    for (hardware_type, hardware_count), combo_rows in sorted(
+        grouped.items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        rps_present = [r.requests_per_second for r in combo_rows]
+        summary.append(
+            {
+                "hardware_type": hardware_type,
+                "hardware_count": hardware_count,
+                "hardware_configuration": combo_rows[0].hardware_configuration,
+                "configs": len(combo_rows),
+                "ttft_p95": _summarize([r.ttft_p95 for r in combo_rows]),
+                "itl_p95": _summarize([r.itl_p95 for r in combo_rows]),
+                "e2e_p95": _summarize([r.e2e_p95 for r in combo_rows]),
+                "tps_mean": _summarize([r.tps_mean for r in combo_rows]),
+                "requests_per_second": _summarize(rps_present),
+            }
+        )
+    return summary
 
 
 def _format_model(model: Any, verbosity: Verbosity) -> dict[str, Any]:

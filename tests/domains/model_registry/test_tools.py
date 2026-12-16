@@ -8,7 +8,9 @@ import pytest
 import rhoai_mcp.domains.model_registry.tools as tools_module
 from rhoai_mcp.domains.model_registry.catalog_models import (
     CatalogBenchmarkContent,
+    CatalogDeploymentConfig,
     CatalogModel,
+    CatalogPerfArtifact,
 )
 from rhoai_mcp.domains.model_registry.models import (
     CustomProperties,
@@ -1029,6 +1031,253 @@ class TestGetModelBenchmarksCatalog:
             )
 
         assert result["gpu_mentioned"] is False
+
+    async def test_catalog_benchmarks_points_to_structured_tool(
+        self, mock_server: MagicMock
+    ) -> None:
+        """README benchmarks carry a note pointing to the structured perf tool."""
+        registered_tools = _register_tools(mock_server)
+        model = _make_catalog_model()
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client = AsyncMock()
+            mock_client.list_models = AsyncMock(return_value=[model])
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=None)
+            mock_client_class.return_value = mock_client
+
+            result = await registered_tools["get_model_benchmarks"]("granite-3.1-8b-instruct")
+
+        assert "note" in result
+        assert "get_model_perf_metrics" in result["note"]
+
+
+def _make_perf_row(
+    hardware_type: str = "H100",
+    hardware_count: int = 2,
+    ttft_p95: float = 200.0,
+    itl_p95: float = 15.0,
+    e2e_p95: float = 3000.0,
+    tps_mean: float = 1500.0,
+    requests_per_second: float = 7.0,
+    vllm_args: list[str] | None = None,
+    config_id: str = "cfg-1",
+) -> CatalogPerfArtifact:
+    """Create a CatalogPerfArtifact for testing."""
+    return CatalogPerfArtifact(
+        model_id="RedHatAI/test-model",
+        hardware_type=hardware_type,
+        hardware_count=hardware_count,
+        hardware_configuration=f"{hardware_type} x {hardware_count}",
+        framework_type="vllm",
+        framework_version="3.5.0-ea.2",
+        mean_input_tokens=512.0,
+        mean_output_tokens=256.0,
+        requests_per_second=requests_per_second,
+        use_case="chat",
+        deployment_type="local",
+        scenario_id="scenario-1",
+        config_id=config_id,
+        cold_start_time_to_load_seconds=258.9,
+        ttft_p95=ttft_p95,
+        itl_p95=itl_p95,
+        e2e_p95=e2e_p95,
+        tps_mean=tps_mean,
+        vllm_args=vllm_args or ["--tensor-parallel-size=2"],
+        server_image="registry.redhat.io/rhaii-early-access/vllm-cuda-rhel9:3.5.0-ea.2",
+    )
+
+
+def _make_deployment_config(
+    perf_artifacts: list[CatalogPerfArtifact] | None = None,
+) -> CatalogDeploymentConfig:
+    """Create a CatalogDeploymentConfig for testing."""
+    return CatalogDeploymentConfig(
+        model_name="RedHatAI/test-model",
+        storage_uri="oci://registry.redhat.io/rhai/modelcar-test:3.0",
+        size="26.5B params",
+        tensor_type="BF16",
+        min_vram_gb=59.4,
+        tasks=["text-generation"],
+        perf_artifacts=perf_artifacts or [],
+    )
+
+
+class TestGetModelPerfMetrics:
+    """Test get_model_perf_metrics tool (Story 5, RHAI-150852)."""
+
+    @pytest.fixture
+    def mock_server(self) -> MagicMock:
+        """Create a mock server."""
+        server = MagicMock()
+        server.config.model_registry_enabled = True
+        server.config.model_registry_url = "http://registry:8080"
+        server.config.model_registry_timeout = 30
+        return server
+
+    @pytest.fixture(autouse=True)
+    def setup_and_teardown(self) -> Any:
+        """Set up catalog cache and reset after each test."""
+        _setup_catalog_cache()
+        yield
+        _reset_cache()
+
+    def _make_client_mock(
+        self, deployment_config: CatalogDeploymentConfig | None
+    ) -> MagicMock:
+        """Create a mocked ModelCatalogClient returning the given config."""
+        mock_client = AsyncMock()
+        mock_client.get_model_deployment_config = AsyncMock(return_value=deployment_config)
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=None)
+        return mock_client
+
+    async def test_perf_metrics_disabled(self, mock_server: MagicMock) -> None:
+        """Disabled model registry yields an error."""
+        mock_server.config.model_registry_enabled = False
+        registered_tools = _register_tools(mock_server)
+
+        result = await registered_tools["get_model_perf_metrics"]("any-model")
+
+        assert "error" in result
+
+    async def test_perf_metrics_requires_model_catalog(
+        self, mock_server: MagicMock
+    ) -> None:
+        """A standard Model Registry api_type yields a clear requirement error."""
+        registered_tools = _register_tools(mock_server)
+        tools_module._cached_api_type = "model_registry"
+
+        result = await registered_tools["get_model_perf_metrics"]("any-model")
+
+        assert "error" in result
+        assert "Model Catalog" in result["error"]
+
+    async def test_perf_metrics_model_not_found(self, mock_server: MagicMock) -> None:
+        """A model absent from the catalog yields an error."""
+        registered_tools = _register_tools(mock_server)
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client_class.return_value = self._make_client_mock(None)
+
+            result = await registered_tools["get_model_perf_metrics"]("nonexistent")
+
+        assert "error" in result
+        assert "not found" in result["error"].lower()
+
+    async def test_perf_metrics_no_data_response(self, mock_server: MagicMock) -> None:
+        """A model without perf artifacts gets a clear no-data response."""
+        registered_tools = _register_tools(mock_server)
+        config = _make_deployment_config(perf_artifacts=[])
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client_class.return_value = self._make_client_mock(config)
+
+            result = await registered_tools["get_model_perf_metrics"]("RedHatAI/test-model")
+
+        assert "error" not in result
+        assert result["has_perf_data"] is False
+        assert result["model_name"] == "RedHatAI/test-model"
+        assert "get_model_benchmarks" in result["message"]
+
+    async def test_perf_metrics_grouped_summary(self, mock_server: MagicMock) -> None:
+        """Without a hardware filter, rows are grouped into a per-combo summary."""
+        registered_tools = _register_tools(mock_server)
+        rows = [
+            _make_perf_row(hardware_type="H100", hardware_count=2, ttft_p95=200.0,
+                           config_id="cfg-1"),
+            _make_perf_row(hardware_type="H100", hardware_count=2, ttft_p95=400.0,
+                           config_id="cfg-2"),
+            _make_perf_row(hardware_type="A100-80", hardware_count=1, ttft_p95=300.0,
+                           config_id="cfg-3"),
+        ]
+        config = _make_deployment_config(perf_artifacts=rows)
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client_class.return_value = self._make_client_mock(config)
+
+            result = await registered_tools["get_model_perf_metrics"]("RedHatAI/test-model")
+
+        assert "error" not in result
+        assert result["has_perf_data"] is True
+        assert result["model_name"] == "RedHatAI/test-model"
+        assert result["source"] == "model_catalog"
+        combos = result["hardware_summary"]
+        assert len(combos) == 2
+        h100 = next(c for c in combos if c["hardware_type"] == "H100" and c["hardware_count"] == 2)
+        assert h100["configs"] == 2
+        assert h100["ttft_p95"]["min"] == 200.0
+        assert h100["ttft_p95"]["max"] == 400.0
+        assert h100["ttft_p95"]["mean"] == 300.0
+        assert "hardware_type" in result.get("detail_hint", "") or result.get("detail_hint")
+
+    async def test_perf_metrics_hardware_filter_detail(
+        self, mock_server: MagicMock
+    ) -> None:
+        """With a hardware filter, matching rows return in full detail."""
+        registered_tools = _register_tools(mock_server)
+        rows = [
+            _make_perf_row(hardware_type="H100", hardware_count=2, config_id="cfg-1"),
+            _make_perf_row(hardware_type="A100-80", hardware_count=1, config_id="cfg-2"),
+        ]
+        config = _make_deployment_config(perf_artifacts=rows)
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client_class.return_value = self._make_client_mock(config)
+
+            result = await registered_tools["get_model_perf_metrics"](
+                "RedHatAI/test-model", hardware_type="H100"
+            )
+
+        assert "error" not in result
+        assert result["has_perf_data"] is True
+        assert result["hardware_type"] == "H100"
+        benchmarks = result["benchmarks"]
+        assert len(benchmarks) == 1
+        row = benchmarks[0]
+        assert row["hardware_type"] == "H100"
+        assert row["hardware_count"] == 2
+        assert row["ttft_p95"] == 200.0
+        assert row["itl_p95"] == 15.0
+        assert row["tps_mean"] == 1500.0
+        assert row["vllm_args"] == ["--tensor-parallel-size=2"]
+        assert row["server_image"] == (
+            "registry.redhat.io/rhaii-early-access/vllm-cuda-rhel9:3.5.0-ea.2"
+        )
+        assert row["config_id"] == "cfg-1"
+
+    async def test_perf_metrics_hardware_filter_no_match(
+        self, mock_server: MagicMock
+    ) -> None:
+        """A hardware filter with no matching rows is reported clearly."""
+        registered_tools = _register_tools(mock_server)
+        rows = [_make_perf_row(hardware_type="H100", hardware_count=2)]
+        config = _make_deployment_config(perf_artifacts=rows)
+
+        with patch(
+            "rhoai_mcp.domains.model_registry.tools.ModelCatalogClient"
+        ) as mock_client_class:
+            mock_client_class.return_value = self._make_client_mock(config)
+
+            result = await registered_tools["get_model_perf_metrics"](
+                "RedHatAI/test-model", hardware_type="TPU"
+            )
+
+        assert "error" not in result
+        assert result["has_perf_data"] is True
+        assert result["hardware_type"] == "TPU"
+        assert result["benchmarks"] == []
+        assert "message" in result
 
 
 class TestGetValidationMetricsCatalog:

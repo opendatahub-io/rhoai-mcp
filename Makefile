@@ -57,7 +57,7 @@ else
 endif
 
 .PHONY: help build build-no-cache run run-http run-stdio run-dev run-token stop logs shell clean info
-.PHONY: dev install sync test test-evals lint format check typecheck eval eval-live eval-scenario eval-report eval-compare eval-trend eval-up eval-down
+.PHONY: dev install sync test test-evals lint format check typecheck eval eval-live eval-scenario eval-preflight eval-report eval-compare eval-trend eval-up eval-down
 .PHONY: evals-clean eval-skills eval-skills-judge eval-rescore eval-mlflow
 .PHONY: generate-requirements-cpu
 
@@ -76,7 +76,7 @@ help: ## Show this help message
 	@grep -E '^(dev|install|sync|test|test-evals|lint|format|check|typecheck):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Evaluation:"
-	@grep -E '^(eval|eval-live|eval-scenario|eval-report|eval-compare|eval-trend|eval-skills|eval-skills-judge|eval-rescore|eval-mlflow|evals-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(eval|eval-live|eval-scenario|eval-preflight|eval-report|eval-compare|eval-trend|eval-skills|eval-skills-judge|eval-rescore|eval-mlflow|evals-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Container:"
 	@grep -E '^(build|run|stop|logs|shell|clean|info|test-):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -187,6 +187,9 @@ ifndef SCENARIO
 	$(error SCENARIO is required. Usage: make eval-scenario SCENARIO=cluster_exploration)
 endif
 	uv run --group eval pytest evals/scenarios/test_$(SCENARIO).py -v --tb=short
+
+eval-preflight: ## Run harness-stack pre-flight for all models or a subset (MODELS=id1,id2)
+	uv run --group skill-eval python -m evals.agent.preflight $(if $(MODELS),--models "$(MODELS)",)
 
 eval-report: ## Show latest eval run summary
 	uv run --group eval python -m evals.reporting.cli summary

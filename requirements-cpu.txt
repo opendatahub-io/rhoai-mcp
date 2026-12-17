@@ -70,7 +70,7 @@ httpcore==1.0.9
     #   -c constraints-lock.tmp
     #   httpx
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-httpcore2==2.16.2
+httpcore2==2.18.1
     # via
     #   -c constraints-lock.tmp
     #   httpx2
@@ -80,7 +80,7 @@ httpx==0.29.0
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-httpx2==2.16.2
+httpx2==2.18.1
     # via
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
@@ -288,7 +288,7 @@ urllib3==2.8.0
     #   kubernetes
     #   requests
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-uvicorn==0.55.0
+uvicorn==0.56.0
     # via
     #   -c constraints-lock.tmp
     #   mcp

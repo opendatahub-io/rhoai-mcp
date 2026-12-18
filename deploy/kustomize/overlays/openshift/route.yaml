@@ -2,9 +2,6 @@ apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: rhoai-mcp
-  # Namespace hardcoded because kustomize doesn't recognize Route as a namespaced
-  # CRD. If you change the app namespace, update this value too.
-  namespace: rhoai-mcp
   labels:
     app.kubernetes.io/name: rhoai-mcp
     app.kubernetes.io/component: route

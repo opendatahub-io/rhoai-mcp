@@ -54,3 +54,5 @@ replacements:
           name: rhoai-mcp
         fieldPaths:
           - subjects.[kind=ServiceAccount].namespace
+        options:
+          create: true

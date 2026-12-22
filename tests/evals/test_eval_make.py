@@ -217,7 +217,9 @@ def test_submit_skill_roster(evalhub_stub, overrides, skill, additional):
         "ergo": "rits/Amazon-FMR/Ergo",
         "muse-spark": "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
     }
-    models.extend((model, optional_models[model], "responses", RESPONSES_URL) for model in additional)
+    models.extend(
+        (model, optional_models[model], "responses", RESPONSES_URL) for model in additional
+    )
     assert len(submissions) == len(models)
     for submission, (_, model, api, url) in zip(submissions, models, strict=True):
         config = yaml.safe_load(submission["config"])

@@ -1,5 +1,5 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
 mlflow=$("$OC" get mlflow -o name)
 case "$mlflow" in

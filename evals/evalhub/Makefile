@@ -34,7 +34,7 @@ help:
 	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
 
 cluster-setup:
-	@OC="$(OC)" sh ./setup-cluster.sh
+	@OC="$(OC)" bash ./setup-cluster.sh
 	@$(MAKE) cluster-ready
 
 cluster-ready:
@@ -43,6 +43,7 @@ cluster-ready:
 	"$(OC)" -n evalhub wait evalhub/evalhub --for=condition=Ready --timeout="$(READY_TIMEOUT)"
 
 # The PROVIDER_ID allowlist excludes sed replacement metacharacters.
+# set -f lets CONFIGS and ADDITIONAL_MODELS split on whitespace without globbing.
 run:
 	@set -efu; \
 	command -v jq >/dev/null || { echo 'Install jq before submitting jobs.' >&2; exit 2; }; \

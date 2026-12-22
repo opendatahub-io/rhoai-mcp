@@ -92,8 +92,7 @@ spec:
               port: postgresql
             periodSeconds: 5
           securityContext:
-            # The image writes /var/lib/pgsql/passwd for OpenShift's assigned UID.
-            readOnlyRootFilesystem: false
+            readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             capabilities:
@@ -102,9 +101,22 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            # Keep the generated passwd and PostgreSQL config at their usual paths.
+            - name: home
+              mountPath: /var/lib/pgsql
             - name: data
               mountPath: /var/lib/pgsql/data
+            - name: sockets
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: home
+          emptyDir: {}
         - name: data
           persistentVolumeClaim:
             claimName: postgresql-data
+        - name: sockets
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

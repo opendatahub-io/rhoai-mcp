@@ -92,7 +92,8 @@ spec:
               port: postgresql
             periodSeconds: 5
           securityContext:
-            readOnlyRootFilesystem: true
+            # The image writes /var/lib/pgsql/passwd for OpenShift's assigned UID.
+            readOnlyRootFilesystem: false
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             capabilities:

@@ -239,7 +239,7 @@ def test_deployment_review_accepts_customer_facing_labels(
 
 
 @pytest.mark.parametrize("marker", ["**", "__"])
-@pytest.mark.parametrize("mutation", ["none", "qps", "model", "gpu"])
+@pytest.mark.parametrize("mutation", ["none", "gpu_label", "gpu_memory", "qps", "model", "gpu"])
 def test_bold_rows_preserve_selection_and_workload_checks(marker: str, mutation: str) -> None:
     messages = workflow()
     table = BOLD_TABLE.replace("**", marker).replace("| A100-80 |", "| 1x A100-80 |")
@@ -247,6 +247,10 @@ def test_bold_rows_preserve_selection_and_workload_checks(marker: str, mutation:
         table = table.replace("| llama-3.1-8b |", "| other/model |")
     elif mutation == "gpu":
         table = table.replace("| 1x A100-80 |", "| 2x H100 |")
+    elif mutation == "gpu_label":
+        table = table.replace("| 1x A100-80 |", "| 1× A100 80GB |")
+    elif mutation == "gpu_memory":
+        table = table.replace("| 1x A100-80 |", "| 1× A100 40GB |")
     for message in messages:
         for part in message.parts:
             if isinstance(part, TextPart) and "| Balanced |" in part.content:
@@ -257,6 +261,11 @@ def test_bold_rows_preserve_selection_and_workload_checks(marker: str, mutation:
     failed = failures(grade(messages))
     expected = {
         "none": set(),
+        "gpu_label": set(),
+        "gpu_memory": {
+            "navigator_handoff_agrees_with_selection",
+            "navigator_handoff_agrees_with_workload",
+        },
         "qps": {"navigator_handoff_agrees_with_workload"},
         "model": {
             "navigator_handoff_agrees_with_selection",

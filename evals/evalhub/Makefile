@@ -1,12 +1,14 @@
 EVALHUB ?= evalhub
 EVALHUB_PROFILE ?= wfnav-skill-evals
 PYTHON ?= python3
+OC ?= oc
+READY_TIMEOUT ?= 300s
 POLL_INTERVAL ?= 15
 ARTIFACTS_DIR ?= ../results/evalhub-artifacts
 SKILL ?= navigator
 
 export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR EVALHUB_PROFILE
-export SKILL PROVIDER_ID INCLUDE_ERGO
+export SKILL PROVIDER_ID ADDITIONAL_MODELS
 # Pass caller-supplied report arguments as data, including literal dollar signs.
 ifeq ($(origin REPORT_DIR),undefined)
 REPORT_DIR := $(abspath ../results/evalhub-report)
@@ -17,18 +19,28 @@ override REPORT_ARGS := $(value REPORT_ARGS)
 export REPORT_DIR REPORT_ARGS CONCURRENT
 export MLFLOW_TRACKING_URI MLFLOW_TRACKING_TOKEN MLFLOW_TRACKING_SERVER_CERT_PATH MLFLOW_WORKSPACE MLFLOW_NAMESPACE
 
-.PHONY: help run monitor download report
+.PHONY: help cluster-setup cluster-ready run monitor download report
 
 help:
 	@printf '%s\n' \
-	  'make run PROVIDER_ID=registered-id [SKILL=navigator] [INCLUDE_ERGO=1]' \
-	  'make run PROVIDER_ID=registered-id SKILL=navigator-deploy [INCLUDE_ERGO=1]' \
+	  'make cluster-setup [READY_TIMEOUT=300s] (uses exported ENMAAS_API_KEY or ENMAAS_KEY for a new tenant)' \
+	  'make cluster-ready [READY_TIMEOUT=300s]' \
+	  'make run PROVIDER_ID=registered-id [SKILL=navigator|navigator-deploy] [ADDITIONAL_MODELS="ergo muse-spark"]' \
 	  'make run CONFIG=job.yaml' \
 	  'make run CONFIGS="first.yaml second.yaml"' \
 	  'make monitor JOB_IDS="first-id second-id" [POLL_INTERVAL=15]' \
 	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]' \
-	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_ERGO=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
+	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
 	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
+
+cluster-setup:
+	@OC="$(OC)" sh ./setup-cluster.sh
+	@$(MAKE) cluster-ready
+
+cluster-ready:
+	"$(OC)" wait mlflow/mlflow --for=condition=Available --timeout="$(READY_TIMEOUT)"
+	"$(OC)" -n evalhub rollout status deployment/postgresql --timeout="$(READY_TIMEOUT)"
+	"$(OC)" -n evalhub wait evalhub/evalhub --for=condition=Ready --timeout="$(READY_TIMEOUT)"
 
 # The PROVIDER_ID allowlist excludes sed replacement metacharacters.
 run:
@@ -48,9 +60,16 @@ run:
 	  esac; \
 	  roster="config/$$SKILL-sweep"; \
 	  set -- "$$roster/openai.yaml" "$$roster/glm.yaml" "$$roster/anthropic.yaml"; \
-	  if [ "$$INCLUDE_ERGO" = 1 ]; then \
-	    set -- "$$@" "$$roster/ergo.yaml"; \
-	  fi; \
+	  for model in $$ADDITIONAL_MODELS; do \
+	    case "$$model" in \
+	      *[!a-z0-9-]*) printf 'Invalid model ID: %s\n' "$$model" >&2; exit 2 ;; \
+	    esac; \
+	    manifest="$$roster/$$model.yaml"; \
+	    case " $$* " in \
+	      *" $$manifest "*) ;; \
+	      *) set -- "$$@" "$$manifest" ;; \
+	    esac; \
+	  done; \
 	  rendered_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rhoai-evalhub.XXXXXXXX"); \
 	  trap 'rm -rf -- "$$rendered_dir"' EXIT; \
 	  trap 'exit 1' HUP INT TERM; \

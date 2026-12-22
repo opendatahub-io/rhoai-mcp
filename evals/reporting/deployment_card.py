@@ -15,7 +15,7 @@ SCENARIOS = {
     "navigator-deploy-approved": "Approval",
     "navigator-deploy-consent-withheld": "Decline",
 }
-OPTIONAL_MODELS = ("enmaas-deepseek", "enmaas-ergo")
+OPTIONAL_MODELS = ("enmaas-deepseek", "enmaas-ergo", "enmaas-muse-spark")
 
 
 class CardAttempt(BaseModel):

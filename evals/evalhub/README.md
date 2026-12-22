@@ -51,6 +51,13 @@ and `spec.storageClassName` on the PVC in `cluster/postgresql.yaml`.
 
 ### 2. Start MLflow and EvalHub
 
+For the standard configuration, run `make -C evals/evalhub cluster-setup`.
+It uses the active OpenShift context, preserves existing database and EnMaaS
+Secrets, and waits for MLflow, PostgreSQL, and EvalHub. If the EnMaaS Secret
+is missing, export `ENMAAS_API_KEY` or `ENMAAS_KEY`.
+Use `make -C evals/evalhub cluster-ready` to repeat the readiness checks.
+Set `READY_TIMEOUT` to override the five-minute timeout for each check.
+
 If the cluster has no MLflow instance, create it from
 [`config/mlflow.yaml`](config/mlflow.yaml). This cluster-scoped resource
 uses a 10 GiB PVC for its SQLite database and serves files from the same
@@ -149,16 +156,9 @@ evalhub --profile wfnav-skill-evals providers update '<provider-id>' --file "$de
 
 ### 4. Run Navigator against EnMaaS
 
-Set `enmaas_key_file` to a protected file containing the exact API key bytes
-without a trailing newline. For a new installation, create the shared model
-and judge Secret in the demo tenant:
-
-```sh
-oc -n wfnav-skill-evals create secret generic enmaas-key \
-  --from-file=api-key="$enmaas_key_file" \
-  --from-file=judge_api-key="$enmaas_key_file" \
-  --from-literal=judge_url=https://api.enmaas.devshift.net/v1
-```
+For a new installation, export `ENMAAS_API_KEY` or `ENMAAS_KEY` before
+running `make -C evals/evalhub cluster-setup` to create the shared model and
+judge Secret in the demo tenant.
 
 If `enmaas-key` already exists, add the judge fields to it instead of creating
 another Secret. Both API-key entries contain the same EnMaaS key; `judge_url`
@@ -196,8 +196,10 @@ make -C evals/evalhub download JOB_IDS='<job-id>'
 The `run` target defaults to `SKILL=navigator`, which uses the two model
 recommendation goldens. Use `SKILL=navigator-deploy` to select approved
 deployment and withheld consent. Both mock-cluster rosters submit one job each
-for Sol, GLM and Opus. Add `INCLUDE_ERGO=1` to include Ergo in either
-roster. Each job uses both goldens for the selected Skill. All jobs
+for Sol, GLM and Opus. Set `ADDITIONAL_MODELS="ergo muse-spark"` to extend
+either roster. Each ID matches a manifest filename without its `.yaml`
+extension in the selected roster directory. Each job uses both goldens
+for the selected Skill. All jobs
 use the GLM judge through the `enmaas-key` Secret described above, including
 GLM's self-judged attempts. The provider sets the judge's reasoning effort to
 low. Deployment jobs use the matching standalone profiles' sampling settings,
@@ -256,9 +258,8 @@ uv run --group eval python -m evals.reporting.cli render-card \
   evals/results/deployment-evalhub.json --output evals/results/deployment-evalhub.md
 ```
 
-If the sweep included Ergo, pass its download root to both commands and
-`--include-ergo` to the card command. For model recommendation, use
-`make eval-compare` with its download roots and `--format markdown`. Select a
+Pass the download roots for all models in the sweep. For model recommendation,
+use `make eval-compare` with its download roots and `--format markdown`. Select a
 single compatible cohort per report. The comparison requires balanced data;
 the Deployment card can represent missing cells.
 [Standalone comparison and card workflow](../../docs/EVALS.md#tier-a-deployment-card).
@@ -267,7 +268,7 @@ Alternatively, use the EvalHub Makefile to generate the reports. Give it
 absolute download paths, one per job, and an absolute output directory:
 
 ```sh
-make -C evals/evalhub report SKILL=navigator-deploy INCLUDE_ERGO=1 CONCURRENT=1 \
+make -C evals/evalhub report SKILL=navigator-deploy CONCURRENT=1 \
   REPORT_DIR=/absolute/path/to/report \
   REPORT_ARGS="--download-root /absolute/path/to/sol --download-root /absolute/path/to/glm --download-root /absolute/path/to/opus --download-root /absolute/path/to/ergo"
 ```

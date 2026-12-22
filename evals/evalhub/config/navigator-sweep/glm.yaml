@@ -12,6 +12,6 @@ benchmarks:
       judge: true
       judge_model: rits/zai-org/glm-5-3
     primary_score:
-      metric: judged_pass_rate
+      metric: skill_score_v1
 experiment:
   name: rhoai-skills

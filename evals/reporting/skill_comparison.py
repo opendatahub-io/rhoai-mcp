@@ -16,20 +16,12 @@ from evals.reporting.formatting import format_metric_score, format_table
 from evals.reporting.models import EvalRecord
 from evals.reporting.observations import AgentObservations, read_agent_observations
 from evals.reporting.reader import record_from_dict
-from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME, NAVIGATOR_FIDELITY_NAME
+from evals.skills.scoring import quality_metric_names as _quality_metrics
 
 SKILL_REPORTS = {
-    "navigator": ("Navigator", NAVIGATOR_FIDELITY_NAME),
-    "navigator-deploy": ("Navigator Deploy", NAVIGATOR_DEPLOY_FIDELITY_NAME),
+    "navigator": "Navigator",
+    "navigator-deploy": "Navigator Deploy",
 }
-
-
-def _quality_metrics(skill: str) -> dict[str, str]:
-    return {
-        "tool_use": "Conversation MCP Use",
-        "completion": "Conversation MCP Task Completion",
-        "fitness": f"{SKILL_REPORTS[skill][1]} [Conversational GEval]",
-    }
 
 
 QUALITY_METRICS = _quality_metrics("navigator")
@@ -396,7 +388,7 @@ def build_skill_comparison(
     if not selected:
         if skill == "navigator":
             raise ValueError("No original judged Navigator attempts match this selection")
-        raise ValueError(f"No {SKILL_REPORTS[skill][0]} attempts match this selection")
+        raise ValueError(f"No {SKILL_REPORTS[skill]} attempts match this selection")
     configuration = _configuration([r for r, _ in selected], require_balance=require_balance)
     configuration["scoring_selection"] = scoring
     configuration["concurrent"] = concurrent
@@ -695,7 +687,7 @@ def render_skill_comparison(report: SkillComparison, fmt: str = "terminal") -> s
         if (metric := config["metrics"].get(name))
     )
     sections = [
-        f"{prefix}{SKILL_REPORTS[skill][0]} model comparison",
+        f"{prefix}{SKILL_REPORTS[skill]} model comparison",
         "",
         f"Skill {config['skill_sha']} | source {config['source_commit']} | judge {config['judge_provider']}/{config['judge_model']}{judge_effort} | rubric {config['rubric_version']}",
         "",

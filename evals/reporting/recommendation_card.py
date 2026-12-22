@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evals.agent.models import DEFAULT_SPEC_IDS, get_spec
-from evals.reporting.deployment_card import OPTIONAL_MODEL, _total_tokens, _verdict
+from evals.reporting.deployment_card import OPTIONAL_MODELS, _total_tokens, _verdict
 from evals.reporting.formatting import format_table
 from evals.reporting.skill_comparison import SkillComparison, _metric, _quality_metrics
 
@@ -70,7 +70,7 @@ class RecommendationCard(BaseModel):
     @model_validator(mode="after")
     def validate_grid(self) -> RecommendationCard:
         models = {cell.model for cell in self.cells}
-        expected = set(DEFAULT_SPEC_IDS) | (models & {OPTIONAL_MODEL})
+        expected = set(DEFAULT_SPEC_IDS) | (models & set(OPTIONAL_MODELS))
         pairs = {(cell.model, cell.scenario) for cell in self.cells}
         if pairs != {(model, golden) for model in expected for golden in SCENARIOS} or len(
             pairs
@@ -83,11 +83,15 @@ class RecommendationCard(BaseModel):
 
 
 def build_recommendation_card(
-    report: SkillComparison, *, harness: Literal["standalone", "evalhub"], include_deepseek: bool
+    report: SkillComparison,
+    *,
+    harness: Literal["standalone", "evalhub"],
+    include_deepseek: bool,
+    include_ergo: bool = False,
 ) -> RecommendationCard:
     if report.configuration["skill"] != "navigator":
         raise ValueError("Select --skill navigator to build the Recommendation card")
-    profiles = [get_spec(profile) for profile in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL)]
+    profiles = [get_spec(profile) for profile in (*DEFAULT_SPEC_IDS, *OPTIONAL_MODELS)]
     aliases = {alias: spec.id for spec in profiles for alias in (spec.model_name, spec.id)}
     metric_names = _quality_metrics("navigator")
     grouped: dict[tuple[str, str], list[RecommendationAttempt]] = {}
@@ -144,8 +148,9 @@ def build_recommendation_card(
                 attempts=grouped.get((spec.id, golden), []),
             )
             for spec in profiles
-            if spec.id != OPTIONAL_MODEL
-            or include_deepseek
+            if spec.id not in OPTIONAL_MODELS
+            or (spec.id == "enmaas-deepseek" and include_deepseek)
+            or (spec.id == "enmaas-ergo" and include_ergo)
             or any(model == spec.id for model, _ in grouped)
             for golden in SCENARIOS
         ],
@@ -156,7 +161,7 @@ def render_recommendation_card(card: RecommendationCard) -> str:
     """Render from validated JSON alone."""
     grid = {(cell.model, cell.scenario): cell for cell in card.cells}
     rows = []
-    for model in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL):
+    for model in (*DEFAULT_SPEC_IDS, *OPTIONAL_MODELS):
         cells = [grid[(model, golden)] for golden in SCENARIOS if (model, golden) in grid]
         if cells:
             rows.append(

@@ -1,11 +1,12 @@
 EVALHUB ?= evalhub
+EVALHUB_PROFILE ?= wfnav-skill-evals
 PYTHON ?= python3
 POLL_INTERVAL ?= 15
 ARTIFACTS_DIR ?= ../results/evalhub-artifacts
 SKILL ?= navigator
 
-export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR
-export SKILL PROVIDER_ID INCLUDE_DEEPSEEK
+export CONFIG CONFIGS JOB_IDS POLL_INTERVAL ARTIFACTS_DIR EVALHUB_PROFILE
+export SKILL PROVIDER_ID INCLUDE_ERGO
 # Pass caller-supplied report arguments as data, including literal dollar signs.
 ifeq ($(origin REPORT_DIR),undefined)
 REPORT_DIR := $(abspath ../results/evalhub-report)
@@ -20,13 +21,13 @@ export MLFLOW_TRACKING_URI MLFLOW_TRACKING_TOKEN MLFLOW_TRACKING_SERVER_CERT_PAT
 
 help:
 	@printf '%s\n' \
-	  'make run PROVIDER_ID=registered-id [SKILL=navigator] [INCLUDE_DEEPSEEK=1]' \
-	  'make run PROVIDER_ID=registered-id SKILL=navigator-deploy [INCLUDE_DEEPSEEK=1]' \
+	  'make run PROVIDER_ID=registered-id [SKILL=navigator] [INCLUDE_ERGO=1]' \
+	  'make run PROVIDER_ID=registered-id SKILL=navigator-deploy [INCLUDE_ERGO=1]' \
 	  'make run CONFIG=job.yaml' \
 	  'make run CONFIGS="first.yaml second.yaml"' \
 	  'make monitor JOB_IDS="first-id second-id" [POLL_INTERVAL=15]' \
 	  'make download JOB_IDS="first-id second-id" [ARTIFACTS_DIR=../results/evalhub-artifacts]' \
-	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_DEEPSEEK=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
+	  'make report SKILL=navigator|navigator-deploy REPORT_ARGS="--download-root /path/to/run ..." [INCLUDE_ERGO=1] [CONCURRENT=1] [REPORT_DIR=/path/to/output]' \
 	  '  Produces a Markdown comparison and JSON/Markdown card for either Skill.'
 
 # The PROVIDER_ID allowlist excludes sed replacement metacharacters.
@@ -47,8 +48,8 @@ run:
 	  esac; \
 	  roster="config/$$SKILL-sweep"; \
 	  set -- "$$roster/openai.yaml" "$$roster/glm.yaml" "$$roster/anthropic.yaml"; \
-	  if [ "$$INCLUDE_DEEPSEEK" = 1 ]; then \
-	    set -- "$$@" "$$roster/deepseek.yaml"; \
+	  if [ "$$INCLUDE_ERGO" = 1 ]; then \
+	    set -- "$$@" "$$roster/ergo.yaml"; \
 	  fi; \
 	  rendered_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rhoai-evalhub.XXXXXXXX"); \
 	  trap 'rm -rf -- "$$rendered_dir"' EXIT; \

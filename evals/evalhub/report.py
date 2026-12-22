@@ -25,7 +25,7 @@ def main() -> int:
     card = str(directory / f"{prefix}-card.json")
     cli = ["uv", "run", "--group", "eval", "python", "-m", "evals.reporting.cli"]
     compare = [*cli, "compare", "--skill", skill, *args]
-    extra = ["--include-deepseek"] if os.environ.get("INCLUDE_DEEPSEEK") == "1" else []
+    extra = ["--include-ergo"] if os.environ.get("INCLUDE_ERGO") == "1" else []
     commands = (
         [*compare, "--card", *extra, "--format", "json", "--output", card],
         [*cli, "render-card", card, "--output", str(directory / f"{prefix}-card.md")],

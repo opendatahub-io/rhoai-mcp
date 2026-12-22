@@ -9,14 +9,35 @@ both call the target model.
 `checks_pass_rate` counts attempts that complete the scripted turns, route to
 the expected skill and pass the deterministic checks. `judged_pass_rate` also
 requires passing MCP use, MCP task completion and skill fidelity scores. Both
-rates include model and routing failures in the denominator. The judged example
-sets a threshold of 1.0 for each benchmark.
+rates include model and routing failures in the denominator. Both benchmarks
+also publish separate deterministic `goal_pass_rate` and `tool_pass_rate` over
+known verdicts. See `goal_result_n`, `tool_result_n`, and `selected_example_n`
+in the result metadata for coverage. Navigator's goal covers the selected
+recommendation and its handoff. Navigator Deploy's goal covers its deployment
+or withheld-consent scenario.
+
+The judged sweep manifests use `skill_score_v1` as their primary score. For
+each attempt, average the final MCP Use, MCP Task Completion, and skill
+fidelity scores. Give this mean full credit for a passing attempt and half
+credit for a failing attempt, then average across selected attempts. The
+result is stored at full precision on a 0–1 scale. The judge-only mean and
+three component means are available alongside the total. All selected
+attempts need valid scores on all three dimensions. If rubric coverage is
+incomplete, the adapter keeps the artifacts and reports a scoring error when
+`skill_score_v1` was requested as primary.
+
+The graded score measures partial credit. Release and deployment decisions
+continue to use their existing verdicts. Register the updated provider with
+the new adapter image and canary one judged job per benchmark to check the
+dashboard label and percentage rounding. To restore the original judged
+headline for future jobs, set the sweep manifests' `primary_score.metric`
+back to `judged_pass_rate`.
 
 ## OpenShift AI demo
 
 This walkthrough starts with a fresh OpenShift AI 3.6 EA2 installation. It
 deploys EvalHub in `evalhub`, runs the Navigator benchmark in
-`evalhub-evaluations`, and stores the run artifacts in MLflow. Run the commands
+`wfnav-skill-evals`, and stores the run artifacts in MLflow. Run the commands
 from the repository root.
 
 ### 1. Check the cluster prerequisites
@@ -106,14 +127,16 @@ demo_dir=$(mktemp -d)
 cp evals/evalhub/provider.yaml evals/evalhub/config/navigator-enmaas.yaml "$demo_dir/"
 ```
 
-Register the edited provider in the demo tenant. Use the same shell for the
+Register the edited provider in the evaluation tenant. The Makefile defaults
+to the `wfnav-skill-evals` CLI profile for submitting, monitoring, and
+downloading runs. Set `EVALHUB_PROFILE` to use another configured profile. Use the same shell for the
 remaining EvalHub CLI commands.
 
 ```sh
 export EVALHUB_BASE_URL="https://$(oc -n evalhub get route evalhub -o jsonpath='{.spec.host}')"
 export EVALHUB_TOKEN="$(oc whoami -t)"
-evalhub --profile rhoai-demo config set tenant evalhub-evaluations
-evalhub --profile rhoai-demo providers create --file "$demo_dir/provider.yaml" --format json
+evalhub --profile wfnav-skill-evals config set tenant wfnav-skill-evals
+evalhub --profile wfnav-skill-evals providers create --file "$demo_dir/provider.yaml" --format json
 ```
 
 To update an existing provider, preserve any tenant-specific settings in the
@@ -121,7 +144,7 @@ edited spec and run the command below with its current `resource.id`. Your job
 manifests can keep using that ID.
 
 ```sh
-evalhub --profile rhoai-demo providers update '<provider-id>' --file "$demo_dir/provider.yaml"
+evalhub --profile wfnav-skill-evals providers update '<provider-id>' --file "$demo_dir/provider.yaml"
 ```
 
 ### 4. Run Navigator against EnMaaS
@@ -131,7 +154,7 @@ without a trailing newline. For a new installation, create the shared model
 and judge Secret in the demo tenant:
 
 ```sh
-oc -n evalhub-evaluations create secret generic enmaas-key \
+oc -n wfnav-skill-evals create secret generic enmaas-key \
   --from-file=api-key="$enmaas_key_file" \
   --from-file=judge_api-key="$enmaas_key_file" \
   --from-literal=judge_url=https://api.enmaas.devshift.net/v1
@@ -151,7 +174,7 @@ OpenAI-compatible `judge_model` under `parameters`. Set the benchmark's
 `primary_score.metric` to `judged_pass_rate` to report that score as primary.
 
 ```sh
-export EVALHUB_PROFILE=rhoai-demo
+export EVALHUB_PROFILE=wfnav-skill-evals
 make -C evals/evalhub run CONFIG="$demo_dir/navigator-enmaas.yaml"
 ```
 
@@ -173,7 +196,7 @@ make -C evals/evalhub download JOB_IDS='<job-id>'
 The `run` target defaults to `SKILL=navigator`, which uses the two model
 recommendation goldens. Use `SKILL=navigator-deploy` to select approved
 deployment and withheld consent. Both mock-cluster rosters submit one job each
-for Sol, GLM and Opus. Add `INCLUDE_DEEPSEEK=1` to include DeepSeek in either
+for Sol, GLM and Opus. Add `INCLUDE_ERGO=1` to include Ergo in either
 roster. Each job uses both goldens for the selected Skill. All jobs
 use the GLM judge through the `enmaas-key` Secret described above, including
 GLM's self-judged attempts. The provider sets the judge's reasoning effort to
@@ -189,7 +212,7 @@ the CLI in the checkout's virtual environment. Use the registered provider's
 `resource.id` as `PROVIDER_ID`.
 
 ```sh
-export EVALHUB_PROFILE=rhoai-demo
+export EVALHUB_PROFILE=wfnav-skill-evals
 provider_id='<registered-provider-id>'
 make -C evals/evalhub run PROVIDER_ID="$provider_id"
 make -C evals/evalhub run \
@@ -233,8 +256,8 @@ uv run --group eval python -m evals.reporting.cli render-card \
   evals/results/deployment-evalhub.json --output evals/results/deployment-evalhub.md
 ```
 
-If the sweep included DeepSeek, pass its download root to both commands and
-`--include-deepseek` to the card command. For model recommendation, use
+If the sweep included Ergo, pass its download root to both commands and
+`--include-ergo` to the card command. For model recommendation, use
 `make eval-compare` with its download roots and `--format markdown`. Select a
 single compatible cohort per report. The comparison requires balanced data;
 the Deployment card can represent missing cells.
@@ -244,9 +267,9 @@ Alternatively, use the EvalHub Makefile to generate the reports. Give it
 absolute download paths, one per job, and an absolute output directory:
 
 ```sh
-make -C evals/evalhub report SKILL=navigator-deploy INCLUDE_DEEPSEEK=1 CONCURRENT=1 \
+make -C evals/evalhub report SKILL=navigator-deploy INCLUDE_ERGO=1 CONCURRENT=1 \
   REPORT_DIR=/absolute/path/to/report \
-  REPORT_ARGS="--download-root /absolute/path/to/sol --download-root /absolute/path/to/glm --download-root /absolute/path/to/opus --download-root /absolute/path/to/deepseek"
+  REPORT_ARGS="--download-root /absolute/path/to/sol --download-root /absolute/path/to/glm --download-root /absolute/path/to/opus --download-root /absolute/path/to/ergo"
 ```
 
 Within `REPORT_ARGS`, quote each download path that contains spaces.
@@ -307,7 +330,7 @@ To inspect the generated deadline in seconds, set `job_id` to the Navigator
 job ID and run the following while its ConfigMap exists.
 
 ```sh
-oc -n evalhub-evaluations get configmap -l "job_id=$job_id,benchmark_id=navigator" \
+oc -n wfnav-skill-evals get configmap -l "job_id=$job_id,benchmark_id=navigator" \
   -o jsonpath='{.items[0].data.sidecar_config\.json}' |
   jq '.model.http_timeout / 1000000000'
 ```

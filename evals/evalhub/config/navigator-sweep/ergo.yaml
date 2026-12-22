@@ -1,6 +1,6 @@
-name: rhoai-navigator-enmaas-deepseek-judged
+name: rhoai-navigator-enmaas-ergo-judged
 model:
-  name: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  name: rits/Amazon-FMR/Ergo
   url: https://api.enmaas.devshift.net/v1
   auth:
     secret_ref: enmaas-key
@@ -12,6 +12,6 @@ benchmarks:
       judge: true
       judge_model: rits/zai-org/glm-5-3
     primary_score:
-      metric: judged_pass_rate
+      metric: skill_score_v1
 experiment:
   name: rhoai-skills

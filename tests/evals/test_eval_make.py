@@ -22,7 +22,7 @@ RESPONSES_URL = f"{MESSAGES_URL}/v1"
 def run_make(monkeypatch):
     if shutil.which("make") is None:
         pytest.skip("requires make")
-    for key in ("MAKEFLAGS", "SKILL", "PROVIDER_ID", "CONFIG", "CONFIGS", "INCLUDE_DEEPSEEK"):
+    for key in ("MAKEFLAGS", "SKILL", "PROVIDER_ID", "CONFIG", "CONFIGS", "INCLUDE_ERGO"):
         monkeypatch.delenv(key, raising=False)
 
     def run(*args, cwd=ROOT):
@@ -89,7 +89,7 @@ def test_help_and_invalid_skill(run_make):
     assert "SKILL=navigator or navigator-deploy" in root_help.stdout
     hub_help = run_make("help", cwd=EVALHUB)
     assert hub_help.returncode == 0, hub_help.stderr
-    assert "SKILL=navigator-deploy [INCLUDE_DEEPSEEK=1]" in hub_help.stdout
+    assert "SKILL=navigator-deploy [INCLUDE_ERGO=1]" in hub_help.stdout
     for target in ("eval-skills", "eval-skills-judge", "eval-compare"):
         result = run_make("-n", "CONTAINER_RUNTIME=podman", target, "SKILL=unknown")
         assert result.returncode != 0
@@ -117,7 +117,7 @@ def test_evalhub_report_uses_shared_markdown_comparison(run_make, tmp_path, monk
     result = run_make(
         "report",
         f"SKILL={skill}",
-        "INCLUDE_DEEPSEEK=1",
+        "INCLUDE_ERGO=1",
         "CONCURRENT=1",
         f"REPORT_DIR={report}",
         f"REPORT_ARGS=--download-root {shlex.quote(download)}",
@@ -136,7 +136,7 @@ def test_evalhub_report_uses_shared_markdown_comparison(run_make, tmp_path, monk
     assert comparison[comparison.index("--output") + 1] == str(report / filename)
     assert comparison[comparison.index("--download-root") + 1] == download
     assert len(calls) == 3
-    assert "--card" in calls[0] and "--include-deepseek" in calls[0]
+    assert "--card" in calls[0] and "--include-ergo" in calls[0]
     assert "render-card" in calls[1]
     prefix = "deployment" if skill == "navigator-deploy" else "navigator"
     assert calls[0][calls[0].index("--output") + 1] == str(report / f"{prefix}-card.json")
@@ -193,15 +193,15 @@ else:
 
 
 @pytest.mark.parametrize(
-    ("overrides", "skill", "deepseek"),
+    ("overrides", "skill", "ergo"),
     [
         ([], "navigator", False),
-        (["INCLUDE_DEEPSEEK=1"], "navigator", True),
+        (["INCLUDE_ERGO=1"], "navigator", True),
         (["SKILL=navigator-deploy"], "navigator-deploy", False),
-        (["SKILL=navigator-deploy", "INCLUDE_DEEPSEEK=1"], "navigator-deploy", True),
+        (["SKILL=navigator-deploy", "INCLUDE_ERGO=1"], "navigator-deploy", True),
     ],
 )
-def test_submit_skill_roster(evalhub_stub, overrides, skill, deepseek):
+def test_submit_skill_roster(evalhub_stub, overrides, skill, ergo):
     result, submissions = evalhub_stub("run", "PROVIDER_ID=123", *overrides)
     assert result.returncode == 0, result.stderr
     models = [
@@ -209,9 +209,9 @@ def test_submit_skill_roster(evalhub_stub, overrides, skill, deepseek):
         ("glm", GLM, "responses", RESPONSES_URL),
         ("anthropic", "claude-opus-4-6", "messages", MESSAGES_URL),
     ]
-    if deepseek:
+    if ergo:
         models.append(
-            ("deepseek", "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "responses", RESPONSES_URL)
+            ("ergo", "rits/Amazon-FMR/Ergo", "responses", RESPONSES_URL)
         )
     assert len(submissions) == len(models)
     for submission, (_, model, api, url) in zip(submissions, models, strict=True):
@@ -225,7 +225,7 @@ def test_submit_skill_roster(evalhub_stub, overrides, skill, deepseek):
                 "id": skill,
                 "provider_id": "123",
                 "parameters": parameters,
-                "primary_score": {"metric": "judged_pass_rate"},
+                "primary_score": {"metric": "skill_score_v1"},
             }
         ]
         assert config["experiment"] == {"name": "rhoai-skills"}
@@ -268,13 +268,13 @@ def test_reject_unresolved_placeholder_in_last_roster_manifest(evalhub_stub, tmp
     roster = Path("config/navigator-deploy-sweep")
     shutil.copytree(EVALHUB / roster, checkout / roster)
     shutil.copy2(EVALHUB / "Makefile", checkout)
-    last = checkout / roster / "deepseek.yaml"
+    last = checkout / roster / "ergo.yaml"
     last.write_text(last.read_text().replace("enmaas-key", "REPLACE_WITH_SECRET"))
     result, submissions = evalhub_stub(
         "run",
         "PROVIDER_ID=registered-id",
         "SKILL=navigator-deploy",
-        "INCLUDE_DEEPSEEK=1",
+        "INCLUDE_ERGO=1",
         cwd=checkout,
     )
     assert result.returncode != 0

@@ -1,17 +1,17 @@
-name: rhoai-navigator-deploy-enmaas-deepseek-judged
+name: rhoai-navigator-enmaas-muse-spark-judged
 model:
-  name: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  name: rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4
   url: https://api.enmaas.devshift.net/v1
   auth:
     secret_ref: enmaas-key
 benchmarks:
-  - id: navigator-deploy
+  - id: navigator
     provider_id: REPLACE_WITH_PROVIDER_ID
     parameters:
       agent_api: responses
       judge: true
       judge_model: rits/zai-org/glm-5-3
     primary_score:
-      metric: judged_pass_rate
+      metric: skill_score_v1
 experiment:
   name: rhoai-skills

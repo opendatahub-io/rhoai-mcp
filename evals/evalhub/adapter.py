@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import tempfile
@@ -42,6 +43,7 @@ from evals.reporting.recorder import EvalRecorder
 from evals.skills.attempt import AttemptOutcome, run_attempt
 from evals.skills.config import SkillEvalConfig
 from evals.skills.goldens import Golden, goldens_for, skill_files_exist
+from evals.skills.scoring import SKILL_SCORE_V1, score_judged_attempts
 
 if TYPE_CHECKING:
     from evals.evalhub.mlflow_traces import MlflowTraceExporter
@@ -293,7 +295,7 @@ class SkillAdapter(FrameworkAdapter):
                 metric=JUDGED_PASS_RATE if params.judge else CHECKS_PASS_RATE
             )
             if primary.metric != CHECKS_PASS_RATE and (
-                not params.judge or primary.metric != JUDGED_PASS_RATE
+                not params.judge or primary.metric not in (JUDGED_PASS_RATE, SKILL_SCORE_V1)
             ):
                 raise ValueError("The requested primary metric is unavailable in this mode")
             model, config, judge = _connections(spec, params)
@@ -352,34 +354,58 @@ class SkillAdapter(FrameworkAdapter):
             )
             if params.judge:
                 scores[JUDGED_PASS_RATE] = sum(a.passed for a in attempts) / count
-        additional_info: dict[str, Any] = {"skill_run_id": recorder.run_id}
-        if spec.benchmark_id == "navigator-deploy":
-            by_golden = {a.golden.id: a for a in attempts}
-            scenarios = []
-            for golden in goldens:
-                attempt = by_golden.get(golden.id)
-                verdict = attempt.deployment if attempt is not None else None
-                scenarios.append(
-                    {
-                        "golden_id": golden.id,
-                        "attempt_id": attempt.attempt_id if attempt is not None else None,
-                        "scoring_id": attempt.scoring_id if attempt is not None else None,
-                        "goal_result": verdict.goal_result if verdict is not None else None,
-                        "tool_result": verdict.tool_result if verdict is not None else None,
-                        "evidence_level": verdict.evidence_level if verdict is not None else None,
-                        "outcome_class": verdict.outcome_class if verdict is not None else None,
-                    }
-                )
-            additional_info["scenarios"] = scenarios
-            for name, attribute in (
-                (GOAL_PASS_RATE, "goal_result"),
-                (TOOL_PASS_RATE, "tool_result"),
-            ):
-                values = [scenario[attribute] for scenario in scenarios]
-                known = [value for value in values if value is not None]
-                additional_info[f"{attribute}_n"] = len(known)
-                if harness_error is None and known:
-                    scores[name] = sum(known) / len(known)
+        additional_info: dict[str, Any] = {
+            "skill_run_id": recorder.run_id,
+            "selected_example_n": len(goldens),
+        }
+        by_golden = {a.golden.id: a for a in attempts}
+        scenarios = []
+        for golden in goldens:
+            attempt = by_golden.get(golden.id)
+            verdict = attempt.verdict if attempt is not None else None
+            scenarios.append(
+                {
+                    "golden_id": golden.id,
+                    "attempt_id": attempt.attempt_id if attempt is not None else None,
+                    "scoring_id": attempt.scoring_id if attempt is not None else None,
+                    "goal_result": verdict.goal_result if verdict is not None else None,
+                    "tool_result": verdict.tool_result if verdict is not None else None,
+                    "evidence_level": verdict.evidence_level if verdict is not None else None,
+                    "outcome_class": verdict.outcome_class if verdict is not None else None,
+                }
+            )
+        additional_info["scenarios"] = scenarios
+        for name, attribute in (
+            (GOAL_PASS_RATE, "goal_result"),
+            (TOOL_PASS_RATE, "tool_result"),
+        ):
+            values = [scenario[attribute] for scenario in scenarios]
+            known = [value for value in values if isinstance(value, bool)]
+            additional_info[f"{attribute}_n"] = len(known)
+            if harness_error is None and known:
+                scores[name] = sum(known) / len(known)
+        scoring_error = None
+        if params.judge and harness_error is None:
+            graded, issues = score_judged_attempts(
+                spec.benchmark_id, ((a.metrics, a.passed) for a in attempts)
+            )
+            grading_info = {
+                "version": SKILL_SCORE_V1,
+                "complete_attempt_n": count - len(issues),
+                "selected_attempt_n": len(goldens),
+                "issues": {attempts[i].golden.id: reason for i, reason in issues.items()},
+            }
+            additional_info[SKILL_SCORE_V1] = grading_info
+            if graded and count == len(goldens):
+                scores.update(graded)
+            else:
+                grading_info["reason"] = "Incomplete rubric score coverage"
+                if primary.metric == SKILL_SCORE_V1:
+                    scoring_error = ValueError("skill_score_v1 requires complete rubric scores")
+                    # Failed jobs do not publish result metadata through the SDK.
+                    (root / "skill_scoring.json").write_text(
+                        json.dumps(grading_info, indent=2), encoding="utf-8"
+                    )
         results = JobResults(
             id=spec.id,
             benchmark_id=spec.benchmark_id,
@@ -391,7 +417,7 @@ class SkillAdapter(FrameworkAdapter):
             ],
             num_examples_evaluated=count,
             duration_seconds=time.monotonic() - started,
-            primary_score=primary if scores else None,
+            primary_score=primary if primary.metric in scores else None,
             overall_score=scores.get(primary.metric),
             additional_info=additional_info,
         )
@@ -404,4 +430,6 @@ class SkillAdapter(FrameworkAdapter):
                 harness_error,
                 EvalRedactor(model.resolved_api_key, config.eval_api_key),
             ) from None
+        if scoring_error is not None:
+            raise _failed(callbacks, "skill_eval_scoring_failed", scoring_error) from None
         return results

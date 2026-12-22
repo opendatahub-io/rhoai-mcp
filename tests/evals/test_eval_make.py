@@ -203,6 +203,11 @@ else:
             "navigator-deploy",
             ("ergo", "muse-spark"),
         ),
+        (
+            ["ADDITIONAL_MODELS=\tergo\nopenai  muse-spark\tergo  "],
+            "navigator",
+            ("ergo", "muse-spark"),
+        ),
     ],
 )
 def test_submit_skill_roster(evalhub_stub, overrides, skill, additional):

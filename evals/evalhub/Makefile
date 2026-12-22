@@ -43,7 +43,7 @@ cluster-ready:
 	"$(OC)" -n evalhub wait evalhub/evalhub --for=condition=Ready --timeout="$(READY_TIMEOUT)"
 
 # The PROVIDER_ID allowlist excludes sed replacement metacharacters.
-# set -f lets CONFIGS and ADDITIONAL_MODELS split on whitespace without globbing.
+# set -f lets CONFIGS split on whitespace without globbing.
 run:
 	@set -efu; \
 	command -v jq >/dev/null || { echo 'Install jq before submitting jobs.' >&2; exit 2; }; \
@@ -61,7 +61,12 @@ run:
 	  esac; \
 	  roster="config/$$SKILL-sweep"; \
 	  set -- "$$roster/openai.yaml" "$$roster/glm.yaml" "$$roster/anthropic.yaml"; \
-	  for model in $$ADDITIONAL_MODELS; do \
+	  models="$$ADDITIONAL_MODELS"; \
+	  while [ -n "$$models" ]; do \
+	    models="$${models#"$${models%%[!$$IFS]*}"}"; \
+	    [ -n "$$models" ] || break; \
+	    model="$${models%%[$$IFS]*}"; \
+	    models="$${models#"$$model"}"; \
 	    case "$$model" in \
 	      *[!a-z0-9-]*) printf 'Invalid model ID: %s\n' "$$model" >&2; exit 2 ;; \
 	    esac; \

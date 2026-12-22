@@ -118,6 +118,12 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Expect a DeepSeek row in the evaluation card",
     )
+    compare_parser.add_argument(
+        "--readback",
+        type=Path,
+        help="EnMaaS owner read-back YAML for the card (payload processor, "
+        "translation setting, per-model provider/served model/apiFormat)",
+    )
     _add_common_args(compare_parser, json_output=True)
 
     render_parser = subparsers.add_parser(
@@ -229,10 +235,23 @@ def main(argv: list[str] | None = None) -> None:
                     if args.skill == "navigator-deploy"
                     else (build_recommendation_card, render_recommendation_card)
                 )
+                readback = None
+                if args.readback:
+                    import yaml
+                    from pydantic import ValidationError
+
+                    from evals.reporting.gateway_readback import load_readback
+
+                    try:
+                        readback = load_readback(args.readback)
+                        inputs.add(args.readback)
+                    except (ValidationError, yaml.YAMLError) as exc:
+                        raise ValueError(str(exc)) from exc
                 card = build_card(
                     report,
                     harness="evalhub" if args.download_root else "standalone",
                     include_deepseek=args.include_deepseek,
+                    readback=readback,
                 )
                 output = (
                     card.model_dump_json(indent=2) if args.format == "json" else render_card(card)

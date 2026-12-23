@@ -117,8 +117,9 @@ def connect(tenant):
                     "MLFLOW_TRACKING_INSECURE_TLS": "false",
                     "no_proxy": ",".join(filter(None, (no_proxy, host))),
                 }
-                with patch.dict(os.environ, settings), patch.object(
-                    socket, "getaddrinfo", resolve_tunnel
+                with (
+                    patch.dict(os.environ, settings),
+                    patch.object(socket, "getaddrinfo", resolve_tunnel),
                 ):
                     yield MlflowClient(tracking_uri=f"https://{host}:{port}/mlflow")
             finally:

@@ -1,6 +1,6 @@
 id: wfnav-skill-evals
-name: rhoai-skills
-title: RHOAI MCP Skills
+name: wfnav-skill-evals
+title: RHOAI WFNav MCP Skills
 description: Evaluates skill discovery and workflow execution against a fresh mock OpenShift AI cluster.
 tags: [rhoai, skills, mcp]
 runtime:

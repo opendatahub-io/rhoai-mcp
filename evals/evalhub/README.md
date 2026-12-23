@@ -1,6 +1,6 @@
 # RHOAI MCP skills in EvalHub
 
-The `rhoai-skills` provider exposes `navigator` and `navigator-deploy`. Each
+The `wfnav-skill-evals` provider exposes `navigator` and `navigator-deploy`. Each
 benchmark runs its two bundled goldens in registry order, with a new mock MCP
 server per attempt. A positive `num_examples` caps the number of goldens.
 Both skills are offered to the model for discovery. Checks-only and judged jobs
@@ -142,6 +142,7 @@ remaining EvalHub CLI commands.
 ```sh
 export EVALHUB_BASE_URL="https://$(oc -n evalhub get route evalhub -o jsonpath='{.spec.host}')"
 export EVALHUB_TOKEN="$(oc whoami -t)"
+export EVALHUB_TENANT=wfnav-skill-evals
 evalhub --profile wfnav-skill-evals config set tenant wfnav-skill-evals
 evalhub --profile wfnav-skill-evals providers create --file "$demo_dir/provider.yaml" --format json
 ```
@@ -361,9 +362,14 @@ uploading the evidence. See
 [EvalHub MLflow configuration](https://eval-hub.github.io/guides/mlflow/).
 
 The `download` target reads each benchmark's MLflow run ID from EvalHub and
-downloads its artifact tree to `evals/results/evalhub-artifacts/<job-id>/<mlflow-run-id>/`.
-Override the root with `ARTIFACTS_DIR=/absolute/path`. The downloader uses
-Python 3 and `curl`. In the OpenShift demo it uses the current `oc` login,
+uses the MLflow Python client from the uv `eval` environment to download the
+complete artifact tree to `evals/results/evalhub-artifacts/<job-id>/<mlflow-run-id>/`.
+Set `EVALHUB_BASE_URL` and `EVALHUB_TENANT` to look up the selected jobs through
+one shared `httpx2` client in the uv `eval` environment. Set `EVALHUB_TOKEN`
+when the endpoint requires bearer authentication. Without both the URL and
+tenant, lookups use the configured EvalHub CLI profile.
+Override the root with `ARTIFACTS_DIR=/absolute/path`. In the OpenShift demo
+the downloader uses the current `oc` login,
 the job tenant's service CA, and a temporary port-forward to `service/mlflow`
 in `redhat-ods-applications`. Set `MLFLOW_NAMESPACE` if that service runs in
 another namespace. For a directly reachable artifact-serving MLflow server,

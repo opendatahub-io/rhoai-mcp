@@ -4,92 +4,55 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
-from urllib.parse import quote, urlencode, urlsplit
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote, urlsplit
 
 
-def relative_path(value: str) -> PurePosixPath:
-    path = PurePosixPath(value)
-    if not path.parts or path.is_absolute() or ".." in path.parts:
-        raise ValueError(f"Invalid artifact path {value!r}")
-    return path
+def download_run(client, metadata, destination):
+    run_id = metadata["mlflow_run_id"]
+    if destination.is_dir():
+        print(f"MLflow run {run_id} already downloaded to {destination}", flush=True)
+        # Older downloads may have been interrupted before their index was written.
+        with tempfile.TemporaryDirectory(dir=destination) as staging:
+            index = Path(staging) / "evalhub_download.json"
+            index.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            index.replace(destination / index.name)
+        return
 
-
-class MLflow:
-    def __init__(self, url, token, workspace, tls=()):
-        if urlsplit(url).scheme not in {"http", "https"}:
-            raise ValueError("MLFLOW_TRACKING_URI must be an HTTP or HTTPS URL")
-        self.url = url.rstrip("/")
-        self.headers = ""
-        if token:
-            self.headers += f"Authorization: Bearer {token}\n"
-        if workspace:
-            self.headers += f"X-MLFLOW-WORKSPACE: {workspace}\n"
-        self.curl = ["curl", "-qfsS", "--connect-timeout", "15", "--speed-time", "60", *tls]
-
-    def _get(self, path, output=subprocess.PIPE):
-        result = subprocess.run(
-            [*self.curl, "--header", "@-", "--url", self.url + path],
-            input=self.headers.encode(),
-            stdout=output,
-            check=True,
-        )
-        return result.stdout
-
-    def _files(self, run_id, directory=""):
-        params = {"run_id": run_id, "path": directory}
-        while True:
-            response = json.loads(self._get("/api/2.0/mlflow/artifacts/list?" + urlencode(params)))
-            for entry in response.get("files", []):
-                path = relative_path(entry["path"])
-                if path.parent != PurePosixPath(directory):
-                    raise ValueError(f"Unexpected path {path} under {directory or '/'}")
-                if entry.get("is_dir"):
-                    yield from self._files(run_id, path.as_posix())
-                else:
-                    yield path
-            if not response.get("next_page_token"):
-                break
-            params["page_token"] = response["next_page_token"]
-
-    def download(self, run_id, destination):
-        if destination.is_dir():
-            print(f"MLflow run {run_id} already downloaded to {destination}")
-            return
-        params = urlencode({"run_id": run_id})
-        run = json.loads(self._get(f"/api/2.0/mlflow/runs/get?{params}"))["run"]
-        uri = run["info"]["artifact_uri"]
-        if not uri.startswith("mlflow-artifacts:/") or uri.startswith("mlflow-artifacts://"):
-            raise ValueError(
-                f"MLflow run {run_id} requires an artifact-serving tracking server (got {uri!r})"
-            )
-        root = relative_path(uri.removeprefix("mlflow-artifacts:/"))
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-            staged = Path(staging) / "artifacts"
-            staged.mkdir()
-            for path in self._files(run_id):
-                target = staged / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                remote = quote((root / path).as_posix(), safe="/")
-                with target.open("wb") as output:
-                    self._get("/api/2.0/mlflow-artifacts/artifacts/" + remote, output=output)
-            staged.rename(destination)
-        print(f"MLflow run {run_id} downloaded to {destination}")
+    uri = client.get_run(run_id).info.artifact_uri
+    if not uri.startswith("mlflow-artifacts:/") or uri.startswith("mlflow-artifacts://"):
+        raise ValueError(f"MLflow run {run_id} requires an artifact-serving tracking server")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        staged = Path(staging) / "artifacts"
+        staged.mkdir()
+        client.download_artifacts(run_id, "", str(staged))
+        index = staged / "evalhub_download.json"
+        index.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        staged.rename(destination)
+    print(f"MLflow run {run_id} downloaded to {destination}", flush=True)
 
 
 @contextmanager
 def connect(tenant):
+    from mlflow import MlflowClient
+
     url = os.environ.get("MLFLOW_TRACKING_URI")
     workspace = os.environ.get("MLFLOW_WORKSPACE") or tenant
     if url:
-        token = os.environ.get("MLFLOW_TRACKING_TOKEN")
-        cert = os.environ.get("MLFLOW_TRACKING_SERVER_CERT_PATH")
-        yield MLflow(url, token, workspace, ("--cacert", cert) if cert else ())
+        if urlsplit(url).scheme not in {"http", "https"}:
+            raise ValueError("MLFLOW_TRACKING_URI must be an HTTP or HTTPS URL")
+        with patch.dict(os.environ, {"MLFLOW_WORKSPACE": workspace or ""}):
+            # Make exports an unset CA path as an empty string, which requests treats as false.
+            if not os.environ.get("MLFLOW_TRACKING_SERVER_CERT_PATH"):
+                os.environ.pop("MLFLOW_TRACKING_SERVER_CERT_PATH", None)
+            yield MlflowClient(tracking_uri=url)
         return
 
     namespace = os.environ.get("MLFLOW_NAMESPACE") or "redhat-ods-applications"
@@ -136,19 +99,57 @@ def connect(tenant):
                     time.sleep(0.25)
                 else:
                     raise ValueError("Timed out opening the MLflow port-forward")
-                port = match.group(1)
+                port = int(match.group(1))
                 host = f"mlflow.{namespace}.svc"
-                tls = (
-                    "--noproxy",
-                    "*",
-                    "--resolve",
-                    f"{host}:{port}:127.0.0.1",
-                    "--cacert",
-                    str(cert),
-                )
-                yield MLflow(f"https://{host}:{port}/mlflow", token, workspace, tls)
+                resolve = socket.getaddrinfo
+
+                def resolve_tunnel(name, service, *args, **kwargs):
+                    # Route this service through the tunnel while retaining its TLS hostname.
+                    if name == host and service == port:
+                        name = "127.0.0.1"
+                    return resolve(name, service, *args, **kwargs)
+
+                no_proxy = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+                settings = {
+                    "MLFLOW_WORKSPACE": workspace,
+                    "MLFLOW_TRACKING_TOKEN": token,
+                    "MLFLOW_TRACKING_SERVER_CERT_PATH": str(cert),
+                    "MLFLOW_TRACKING_INSECURE_TLS": "false",
+                    "no_proxy": ",".join(filter(None, (no_proxy, host))),
+                }
+                with patch.dict(os.environ, settings), patch.object(
+                    socket, "getaddrinfo", resolve_tunnel
+                ):
+                    yield MlflowClient(tracking_uri=f"https://{host}:{port}/mlflow")
             finally:
                 tunnel.terminate()
+
+
+def evalhub_jobs(job_ids, cli):
+    base_url = os.environ.get("EVALHUB_BASE_URL")
+    tenant = os.environ.get("EVALHUB_TENANT")
+    if not (base_url and tenant):
+        for job_id in job_ids:
+            response = subprocess.check_output([cli, "eval", "status", job_id, "--format", "json"])
+            yield json.loads(response)[0]
+        return
+
+    import httpx2
+
+    token = os.environ.get("EVALHUB_TOKEN")
+    headers = {"X-Tenant": tenant}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    endpoint = base_url.rstrip("/") + "/api/v1/evaluations/jobs"
+    with httpx2.Client(headers=headers, timeout=httpx2.Timeout(30.0, connect=3.0)) as client:
+        for job_id in job_ids:
+            try:
+                response = client.get(f"{endpoint}/{quote(job_id, safe='')}")
+                response.raise_for_status()
+            except httpx2.HTTPError as exc:
+                raise ValueError(f"EvalHub status lookup failed for {job_id}: {exc}") from exc
+            yield response.json()
 
 
 def main():
@@ -164,11 +165,7 @@ def main():
 
     jobs_by_tenant = {}
     missing_runs = []
-    for job_id in args.job_ids:
-        response = subprocess.check_output(
-            [args.evalhub, "eval", "status", job_id, "--format", "json"]
-        )
-        job = json.loads(response)[0]
+    for job_id, job in zip(args.job_ids, evalhub_jobs(args.job_ids, args.evalhub), strict=True):
         if job["resource"]["id"] != job_id:
             raise ValueError(f"EvalHub returned a different ID for job {job_id}")
         status = job.get("status") or {}
@@ -213,11 +210,7 @@ def main():
             for metadata in jobs:
                 job_id, run_id = metadata["job_id"], metadata["mlflow_run_id"]
                 destination = args.output.resolve() / job_id / run_id
-                mlflow.download(run_id, destination)
-                with tempfile.TemporaryDirectory(dir=destination) as staging:
-                    index = Path(staging) / "evalhub_download.json"
-                    index.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-                    index.replace(destination / index.name)
+                download_run(mlflow, metadata, destination)
     if missing_runs:
         raise ValueError("No MLflow run ID for " + ", ".join(missing_runs))
 

@@ -36,6 +36,32 @@ help:
 cluster-setup:
 	@OC="$(OC)" bash ./setup-cluster.sh
 	@$(MAKE) cluster-ready
+	@set -eu; \
+	provider=$$(yq -o=json 'del(.id)' provider.yaml); \
+	name=$$(printf '%s\n' "$$provider" | jq -er '.name | strings | select(length > 0)'); \
+	host=$$("$(OC)" -n evalhub get route evalhub -o jsonpath='{.spec.host}'); \
+	token=$$("$(OC)" whoami -t); \
+	url="https://$$host/api/v1/evaluations/providers"; \
+	request() { \
+	  printf 'header = "Authorization: Bearer %s"\n' "$$token" | \
+	    curl --config - --fail-with-body --silent --show-error --max-time 30 \
+	      --header 'X-Tenant: wfnav-skill-evals' "$$@"; \
+	}; \
+	query='scope=tenant&benchmarks=false'; \
+	while [ -n "$$query" ]; do \
+	  providers=$$(request "$$url?$$query"); \
+	  id=$$(printf '%s\n' "$$providers" | jq -r --arg name "$$name" \
+	    'first(.items[] | select(.name == $$name) | .resource.id) // empty'); \
+	  if [ -n "$$id" ]; then \
+	    printf 'Provider %s is already registered (ID %s).\n' "$$name" "$$id"; \
+	    exit 0; \
+	  fi; \
+	  next=$$(printf '%s\n' "$$providers" | jq -r '.next.href // empty'); \
+	  query=$${next#*\?}; \
+	done; \
+	created=$$(request --header 'Content-Type: application/json' --data-binary "$$provider" "$$url"); \
+	id=$$(printf '%s\n' "$$created" | jq -er '.resource.id'); \
+	printf 'Registered provider %s (ID %s).\n' "$$name" "$$id"
 
 cluster-ready:
 	"$(OC)" wait mlflow/mlflow --for=condition=Available --timeout="$(READY_TIMEOUT)"
@@ -130,7 +156,7 @@ monitor:
 
 download:
 	@set -efu; \
-	"$(PYTHON)" download_artifacts.py --evalhub "$(EVALHUB)" --output "$$ARTIFACTS_DIR" $$JOB_IDS
+	uv run --group eval "$(PYTHON)" download_artifacts.py --evalhub "$(EVALHUB)" --output "$$ARTIFACTS_DIR" $$JOB_IDS
 
 report:
 	@"$(PYTHON)" report.py

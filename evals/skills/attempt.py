@@ -44,11 +44,13 @@ from evals.reporting.models import (
 from evals.reporting.recorder import metric_records_from, overall_passed
 from evals.skills.checks import CheckReport
 from evals.skills.deployment_outcomes import (
-    DeploymentOutcomes,
+    SkillOutcomes,
     deployment_gate_index,
     deployment_outcomes,
+    recommendation_outcomes,
 )
 from evals.skills.goldens import Golden, rubric_version_for
+from evals.skills.scoring import quality_metric_names
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
 RESULTS_ROOT = REPO_ROOT / "evals" / "results"
 SKILL_RESULTS_PATH = RESULTS_ROOT / "skill_history.jsonl"
 CHECKS_VERSION = "v5-handoff-agreement-and-hardware-retry"
+RECOMMENDATION_CHECKS_VERSION = "v6-independent-recommendation-verdict"
 DEPLOYMENT_CHECKS_VERSION = "v6-independent-write-verdict"
 
 
@@ -102,7 +105,11 @@ class AttemptOutcome:
     dry_run: bool = True
     error: str | None = None
     error_stage: str | None = None
-    deployment: DeploymentOutcomes | None = None
+    verdict: SkillOutcomes | None = None
+
+    @property
+    def deployment(self) -> SkillOutcomes | None:
+        return self.verdict if self.golden.skill == "navigator-deploy" else None
 
     def failure_summary(self) -> str:
         """A assertion message that names what actually went wrong."""
@@ -186,7 +193,7 @@ async def run_attempt(
             "rubric_version": rubric_version_for(golden.skill),
             **spec.describe(),
             "cluster_mode": config.cluster_mode.value,
-            **({"allowed_tools": sorted(golden.allowed_tools())} if deployment else {}),
+            "allowed_tools": sorted(golden.allowed_tools()),
         }
     )
     _redact_artifact(artifact, redactor)
@@ -308,14 +315,7 @@ def score_artifact(
         metric.scorecards = redactor.sanitize(metric.scorecards)
     for check in report.results:
         check.detail = redactor.text(check.detail)
-    from evals.skills.rubrics import NAVIGATOR_DEPLOY_FIDELITY_NAME, NAVIGATOR_FIDELITY_NAME
-
-    required_metrics = {
-        "Conversation MCP Use",
-        "Conversation MCP Task Completion",
-        (NAVIGATOR_FIDELITY_NAME if golden.skill == "navigator" else NAVIGATOR_DEPLOY_FIDELITY_NAME)
-        + " [Conversational GEval]",
-    }
+    required_metrics = set(quality_metric_names(golden.skill).values())
     eligible = (
         outcome == OUTCOME_EVALUATED
         and not error
@@ -334,9 +334,11 @@ def score_artifact(
         run_error_stage if run_error_stage is not None else (meta.get("error_stage") or None)
     )
     deterministic = None
+    checks_version = CHECKS_VERSION
     if golden.skill == "navigator-deploy":
         from evals.agent.deployment_evidence import EVIDENCE_FILENAME, validate_deployment_evidence
 
+        checks_version = DEPLOYMENT_CHECKS_VERSION
         deterministic = deployment_outcomes(
             golden,
             transcript,
@@ -375,6 +377,33 @@ def score_artifact(
                 deterministic.goal_result = False
                 if deterministic.outcome_class == "passed":
                     deterministic.outcome_class = "failed"
+    elif golden.skill == "navigator":
+        checks_version = RECOMMENDATION_CHECKS_VERSION
+        saved_policy = meta.get("allowed_tools")
+        allowed_tools = None
+        if (
+            isinstance(saved_policy, list)
+            and saved_policy
+            and all(isinstance(name, str) and name for name in saved_policy)
+        ):
+            allowed_tools = set(saved_policy)
+        elif (
+            "allowed_tools" not in meta
+            and meta.get("skill_sha")
+            and meta["skill_sha"] == golden.skill_sha()
+        ):
+            allowed_tools = golden.allowed_tools() or None
+        deterministic = recommendation_outcomes(
+            transcript,
+            report,
+            artifact.mcp_tools(),
+            allowed_tools=allowed_tools,
+            outcome=outcome,
+            error_stage=error_stage or "",
+            eligible=eligible,
+            routing_ok=routing_ok,
+        )
+    if deterministic is not None:
         deterministic.goal_reasons = redactor.sanitize(deterministic.goal_reasons)
         deterministic.tool_reasons = redactor.sanitize(deterministic.tool_reasons)
         deterministic.tool_evidence = redactor.sanitize(deterministic.tool_evidence)
@@ -422,7 +451,7 @@ def score_artifact(
         skill_sha=str(meta.get("skill_sha", "")),
         scenario_sha=str(meta.get("scenario_sha", "")),
         rubric_version=rubric_version_for(golden.skill),
-        checks_version=DEPLOYMENT_CHECKS_VERSION if deterministic else CHECKS_VERSION,
+        checks_version=checks_version,
         generation_git=meta.get("generation_git", {}),
         **(asdict(deterministic) if deterministic else {}),
     )
@@ -444,7 +473,7 @@ def score_artifact(
         dry_run=dry_run,
         error=error,
         error_stage=error_stage,
-        deployment=deterministic,
+        verdict=deterministic,
     )
     print(render_outcome(result))
     return result

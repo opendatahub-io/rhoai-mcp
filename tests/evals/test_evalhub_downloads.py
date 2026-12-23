@@ -5,7 +5,10 @@ import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
 
+import httpx2
 import pytest
 from evals.evalhub import download_artifacts
 from evals.reporting.evalhub_downloads import load_downloaded_records
@@ -97,6 +100,7 @@ def test_loader_rejects_symlink_outside_download_root(tmp_path):
 
 
 def test_downloader_retains_available_runs_when_a_selected_job_is_partial(tmp_path, monkeypatch):
+    monkeypatch.delenv("EVALHUB_TENANT", raising=False)
     benchmark = {"id": "navigator-deploy", "benchmark_index": 0}
     jobs = {
         "job-1": {
@@ -125,9 +129,14 @@ def test_downloader_retains_available_runs_when_a_selected_job_is_partial(tmp_pa
     monkeypatch.setattr(sys, "argv", ["download_artifacts", "--output", str(tmp_path), *jobs])
 
     class TrackingServer:
-        def download(self, run_id, destination):
+        def get_run(self, run_id):
             assert run_id == "mlflow-1"
-            download_fixture(destination, "sol")
+            return SimpleNamespace(info=SimpleNamespace(artifact_uri="mlflow-artifacts:/mlflow-1"))
+
+        def download_artifacts(self, run_id, path, destination):
+            assert run_id == "mlflow-1"
+            assert path == ""
+            download_fixture(Path(destination), "sol")
 
     @contextmanager
     def connect(tenant):
@@ -152,3 +161,29 @@ def test_downloader_retains_available_runs_when_a_selected_job_is_partial(tmp_pa
     assert record.evalhub == index
     assert record.run_id == index["skill_run_id"]
     assert record.attempt_id == "attempt-sol"
+
+
+def test_downloader_fetches_rest_job_metadata_with_one_client(monkeypatch):
+    monkeypatch.setenv("EVALHUB_BASE_URL", "https://evalhub.example")
+    monkeypatch.setenv("EVALHUB_TENANT", "evals")
+    monkeypatch.setenv("EVALHUB_TOKEN", "test-token")
+    clients = []
+    client_class = httpx2.Client
+
+    def respond(request):
+        assert request.method == "GET"
+        assert request.headers["X-Tenant"] == "evals"
+        assert request.headers["Authorization"] == "Bearer test-token"
+        job_id = request.url.path.rsplit("/", 1)[1]
+        assert str(request.url) == f"https://evalhub.example/api/v1/evaluations/jobs/{job_id}"
+        return httpx2.Response(200, json={"resource": {"id": job_id}})
+
+    def client(**kwargs):
+        instance = client_class(transport=httpx2.MockTransport(respond), **kwargs)
+        clients.append(instance)
+        return instance
+
+    monkeypatch.setattr(httpx2, "Client", client)
+    jobs = list(download_artifacts.evalhub_jobs(["job-1", "job-2"], "evalhub"))
+    assert [job["resource"]["id"] for job in jobs] == ["job-1", "job-2"]
+    assert len(clients) == 1

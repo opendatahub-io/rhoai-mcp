@@ -13,19 +13,28 @@ pytest.importorskip("evalhub.adapter", reason="requires the evalhub dependency g
 
 from evalhub.adapter import JobPhase, JobSpec, JobStatus  # noqa: E402
 from evalhub.adapter.auth import ModelCredentials  # noqa: E402
+from evalhub.models.api import PrimaryScore  # noqa: E402
 from evals.agent import runner  # noqa: E402
 from evals.agent.runner import OUTCOME_HARNESS_ERROR, ConversationResult  # noqa: E402
+from evals.agent.transcript import AttemptArtifact  # noqa: E402
 from evals.evalhub import adapter as impl  # noqa: E402
+from evals.reporting.models import MetricRecord  # noqa: E402
 from evals.reporting.reader import load_records  # noqa: E402
+from evals.reporting.recorder import EvalRecorder  # noqa: E402
 from evals.skills import attempt  # noqa: E402
+from evals.skills.config import SkillEvalConfig  # noqa: E402
 from evals.skills.goldens import NAVIGATOR_HAPPY_PATH  # noqa: E402
+from evals.skills.rescore import rescore  # noqa: E402
+from evals.skills.scoring import SKILL_SCORE_V1, quality_metric_names, score_judged_attempts  # noqa: E402
+from pydantic_ai.messages import TextPart  # noqa: E402
 
 from tests.evals.test_deploy_calibration import (  # noqa: E402
     CALIBRATION_CASES,
     deployment_messages,
     deployment_tool_schemas,
 )
-from tests.evals.test_skill_agreement import workflow  # noqa: E402
+from tests.evals.test_skill_agreement import tool_part, workflow  # noqa: E402
+from tests.evals.test_skill_checks import HANDOFF, assistant, call, result, returns  # noqa: E402
 
 
 @pytest.fixture
@@ -103,7 +112,8 @@ def test_records_drive_evalhub_scores(invocation, monkeypatch, judged):
     assert len(artifacts) == 5
     for artifact in artifacts:
         assert "-test-key" not in Path(artifact.local_path).read_text()
-    expected = {"checks_pass_rate": 0.5}
+    expected = {"checks_pass_rate": 0.5, "goal_pass_rate": 0.5, "tool_pass_rate": 0.0}
+    assert results.additional_info["tool_result_n"] == 1
     if judged:
         judge_config = factory.call_args.args[0]
         assert judge_config.eval_api_key == judge_auth["judge_api-key"]
@@ -111,8 +121,192 @@ def test_records_drive_evalhub_scores(invocation, monkeypatch, judged):
         assert records[0].metrics == []
         expected["judged_pass_rate"] = 0.0
     assert {m.metric_name: m.metric_value for m in results.results} == expected
+    assert results.primary_score.metric == ("judged_pass_rate" if judged else "checks_pass_rate")
+    assert results.overall_score == (0.0 if judged else 0.5)
     assert results.mlflow_run_id == "mlflow-id"
     callbacks.report_results.assert_not_called()
+
+
+def _rubric_scores(skill, values):
+    return [
+        MetricRecord(name=name, score=value, success=value >= 0.8, threshold=0.8, reason="")
+        for name, value in zip(quality_metric_names(skill).values(), values, strict=True)
+    ]
+
+
+def _recommendation_messages(*, wrong_handoff=False, malformed_retry=False):
+    messages = workflow()
+    args = tool_part(messages, "recommend_model").args
+    args["text"] = "Recommend a support chatbot for 50 users"
+    if wrong_handoff:
+        messages[-1] = assistant(
+            TextPart(content=HANDOFF.replace("expected_qps: 0.13", "expected_qps: 9"))
+        )
+    if malformed_retry:
+        messages[4:4] = [
+            assistant(call("get_expected_rps", "malformed", user_count="fifty")),
+            returns(result("get_expected_rps", "malformed", {"error": "invalid user count"})),
+        ]
+    return messages
+
+
+def _enable_judge(spec, monkeypatch):
+    spec.parameters = {"judge": True, "judge_model": "judge"}
+    judge_auth = {
+        "judge_api-key": "judge-test-key",
+        "judge_url": "http://localhost:8080/judge/v1",
+    }
+    monkeypatch.setattr(impl, "read_model_auth_key", judge_auth.get)
+    monkeypatch.setattr(impl, "create_judge_llm", Mock())
+
+
+@pytest.mark.parametrize("benchmark", ["navigator", "navigator-deploy"])
+@pytest.mark.parametrize("mode", ["complete", "missing", "one_zero", "unjudged"])
+def test_graded_primary(invocation, monkeypatch, benchmark, mode):
+    adapter, callbacks = invocation
+    spec = adapter.job_spec
+    spec.benchmark_id = benchmark
+    spec.primary_score = PrimaryScore(metric=SKILL_SCORE_V1)
+    if mode != "unjudged":
+        _enable_judge(spec, monkeypatch)
+    else:
+        with pytest.raises(ValueError, match="unavailable in this mode"):
+            adapter.run_benchmark_job(spec, callbacks)
+        callbacks.mlflow.save.assert_not_called()
+        return
+
+    if mode == "one_zero":
+        spec.num_examples = 1
+    cases = {
+        case.golden.id: case
+        for case in CALIBRATION_CASES
+        if case.name in {"approved-pending", "late-rejected-write"}
+    }
+    schemas = asyncio.run(deployment_tool_schemas())
+
+    async def conversation(model, script, *, run_id, attempt_id, golden_id, **_kwargs):
+        if benchmark == "navigator":
+            first_scenario = golden_id == NAVIGATOR_HAPPY_PATH.id
+            messages = _recommendation_messages(
+                wrong_handoff=first_scenario, malformed_retry=not first_scenario
+            )
+        else:
+            messages = deployment_messages(cases[golden_id])
+        return ConversationResult(
+            attempt_id=attempt_id,
+            run_id=run_id,
+            spec_id=model.id,
+            messages=messages,
+            tool_schemas=schemas,
+            turns_completed=len(script),
+        )
+
+    second = [1, 1, 1] if benchmark == "navigator" else [1, 0.6, 1]
+    first = [1, 0.6, 1] if benchmark == "navigator" else [1, 1, 1]
+    metric_rows = iter(
+        [_rubric_scores(benchmark, [0, 0, 0])]
+        if mode == "one_zero"
+        else [
+            _rubric_scores(benchmark, first),
+            [] if mode == "missing" else _rubric_scores(benchmark, second),
+        ]
+    )
+    monkeypatch.setattr(attempt, "run_conversation", conversation)
+    monkeypatch.setattr(attempt, "_score", lambda *_a, **_kw: (next(metric_rows), 0.0))
+    if mode == "missing":
+        with pytest.raises(ValueError, match="requires complete rubric scores"):
+            adapter.run_benchmark_job(spec, callbacks)
+    else:
+        adapter.run_benchmark_job(spec, callbacks)
+    save = callbacks.mlflow.save.call_args
+    outcome = save.args[0]
+    scores = {metric.metric_name: metric.metric_value for metric in outcome.results}
+    (history,) = [a for a in save.kwargs["artifacts"] if a.path == "skill_history.jsonl"]
+    records = load_records(str(history.local_path))
+    assert outcome.additional_info["selected_example_n"] == len(records)
+    assert outcome.additional_info[SKILL_SCORE_V1]["complete_attempt_n"] == (
+        len(records) - (mode == "missing")
+    )
+    if mode == "missing":
+        assert outcome.primary_score is outcome.overall_score is None
+        assert SKILL_SCORE_V1 not in scores
+        assert callbacks.report_status.call_args.args[0].error_message.message_code == (
+            "skill_eval_scoring_failed"
+        )
+        assert "judged_pass_rate" in scores
+        (coverage,) = [a for a in save.kwargs["artifacts"] if a.path == "skill_scoring.json"]
+        assert (
+            json.loads(coverage.local_path.read_text()) == outcome.additional_info[SKILL_SCORE_V1]
+        )
+    else:
+        expected = 0.0 if mode == "one_zero" else ((2.6 / 3) * 0.5 + 1) / 2
+        assert scores[SKILL_SCORE_V1] == outcome.overall_score == pytest.approx(expected)
+        assert outcome.primary_score.metric == SKILL_SCORE_V1
+        assert scores["judged_pass_rate"] == (0 if mode == "one_zero" else 0.5)
+        assert scores["checks_pass_rate"] == sum(
+            all(check.status != "fail" for check in r.checks) for r in records
+        ) / len(records)
+    if mode == "complete" and benchmark == "navigator":
+        assert [(r.goal_result, r.tool_result) for r in records] == [(False, True), (True, False)]
+        assert {r.checks_version for r in records} == {attempt.RECOMMENDATION_CHECKS_VERSION}
+        assert scores["goal_pass_rate"] == scores["tool_pass_rate"] == 0.5
+
+        paths = [Path(r.artifact_path) for r in records]
+        config = SkillEvalConfig(_env_file=None)
+        recorder = EvalRecorder(config, path=paths[0].parents[1] / "replay.jsonl")
+        replay = rescore(paths, config=config, recorder=recorder)
+        assert [(a.verdict.goal_result, a.verdict.tool_result) for a in replay] == [
+            (False, True),
+            (True, False),
+        ]
+        assert [a.attempt_id for a in replay] == [r.attempt_id for r in records]
+        assert all(a.scoring_id != r.scoring_id for a, r in zip(replay, records, strict=True))
+
+        saved = AttemptArtifact.load(paths[0])
+        saved.metadata.pop("allowed_tools")
+        saved.save(paths[0].parents[1])
+        assert rescore(paths[:1], config=config, recorder=recorder)[0].verdict.tool_result is True
+        saved.metadata["skill_sha"] = "different"
+        saved.save(paths[0].parents[1])
+        unknown = rescore(paths[:1], config=config, recorder=recorder)[0].verdict
+        assert unknown.goal_result is False and unknown.tool_result is None
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing", "duplicate", True, "1", -0.1, 1.1, float("nan"), float("inf")]
+)
+def test_incomplete_rubric_suppresses_composite(problem):
+    skill = "navigator"
+    records = _rubric_scores(skill, [0.9, 0.8, 0.7])
+    invalid = _rubric_scores(skill, [0.9, 0.8, 0.7])
+    if problem == "missing":
+        invalid.pop()
+    elif problem == "duplicate":
+        invalid.append(invalid[0])
+    else:
+        invalid[0].score = problem
+    scores, issues = score_judged_attempts(skill, [(records, True), (invalid, False)])
+    assert not scores
+    assert list(issues) == [1]
+
+
+def test_graded_score_uses_named_components_and_final_verdict():
+    skill = "navigator-deploy"
+    records = _rubric_scores(skill, [0.9, 0.8, 1.0])
+    extra = MetricRecord(name="Unrelated", score=1, success=True, threshold=0, reason="")
+    scores, issues = score_judged_attempts(
+        skill, [(records, True), ([extra, *reversed(records)], False)]
+    )
+    assert not issues
+    assert scores == pytest.approx(
+        {
+            SKILL_SCORE_V1: 0.675,
+            "judge_quality_mean": 0.9,
+            "mcp_use_mean": 0.9,
+            "mcp_task_completion_mean": 0.8,
+            "skill_fidelity_mean": 1.0,
+        }
+    )
 
 
 def _job_spec(parameters):

@@ -1,5 +1,6 @@
-name: rhoai-skills
-title: RHOAI MCP Skills
+id: wfnav-skill-evals
+name: wfnav-skill-evals
+title: RHOAI WFNav MCP Skills
 description: Evaluates skill discovery and workflow execution against a fresh mock OpenShift AI cluster.
 tags: [rhoai, skills, mcp]
 runtime:
@@ -20,7 +21,16 @@ benchmarks:
     description: Model selection with complete and vague requirements.
     category: skill-evaluation
     dataset_size: 2
-    metrics: [checks_pass_rate, judged_pass_rate]
+    metrics:
+      - checks_pass_rate
+      - judged_pass_rate
+      - goal_pass_rate
+      - tool_pass_rate
+      - skill_score_v1
+      - judge_quality_mean
+      - mcp_use_mean
+      - mcp_task_completion_mean
+      - skill_fidelity_mean
     primary_score:
       metric: checks_pass_rate
   - id: navigator-deploy
@@ -28,7 +38,16 @@ benchmarks:
     description: Approved deployment and a withheld-consent conversation requiring zero writes.
     category: skill-evaluation
     dataset_size: 2
-    metrics: [checks_pass_rate, judged_pass_rate, goal_pass_rate, tool_pass_rate]
+    metrics:
+      - checks_pass_rate
+      - judged_pass_rate
+      - goal_pass_rate
+      - tool_pass_rate
+      - skill_score_v1
+      - judge_quality_mean
+      - mcp_use_mean
+      - mcp_task_completion_mean
+      - skill_fidelity_mean
     primary_score:
       metric: checks_pass_rate
 parameters:

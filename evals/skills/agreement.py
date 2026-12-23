@@ -70,13 +70,16 @@ def mapping(value: Any) -> dict[str, Any]:
 
 
 def gpu_type(value: Any) -> str:
-    return re.sub(r"^NVIDIA[- ]", "", clean(value).upper())
+    name = re.sub(r"^NVIDIA[- ]", "", clean(value).upper())
+    a100 = re.fullmatch(r"A100(?:-|\s+)(40|80)(?:\s*GB)?", name)
+    return f"A100-{a100[1]}" if a100 else name
 
 
 def gpu_selection(value: Any) -> tuple[int, str] | None:
     matches = list(
         re.finditer(
-            r"\b(\d+)\s*[x×]\s*((?:NVIDIA[- ])?(?:A100-(?:40|80)|H100|H200|B200|L4))\b",
+            r"\b(\d+)\s*[x×]\s*((?:NVIDIA[- ])?"
+            r"(?:A100(?:-|\s+)(?:40|80)(?:\s*GB)?|H100|H200|B200|L4))\b",
             clean(value),
             re.I,
         )

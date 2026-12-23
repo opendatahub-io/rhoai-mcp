@@ -66,6 +66,7 @@ eval = [
     "openai>=1.0.0",
     "anthropic>=2.17.0,<3",
     "google-genai>=1.0.0",
+    "mlflow-skinny>=3.11,<4",
 ]
 evalhub = [
     "eval-hub-sdk[adapter]==1.0.7",

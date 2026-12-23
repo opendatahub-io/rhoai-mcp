@@ -43,7 +43,7 @@ class AgentModelSpec:
         model_name: Provider-side model identifier.
         base_url: Provider endpoint, or ``None`` for the OpenAI default.
         api_key_env: Environment variable holding the credential.
-        api: Explicit wire API. GPT, GLM, and DeepSeek use ``responses``;
+        api: Explicit wire API. The OpenAI-compatible profiles use ``responses``;
             Claude uses native Anthropic ``messages`` through EnMaaS. ``chat``
             remains available for diagnostic specs.
         temperature: Requested sampling temperature, or ``None`` to leave it to
@@ -215,6 +215,22 @@ SPECS: dict[str, AgentModelSpec] = {
         AgentModelSpec(
             id="enmaas-deepseek",
             model_name="rits/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            base_url=ENMAAS_BASE_URL,
+            api_key_env="ENMAAS_KEY",
+            api="responses",
+            temperature=None,
+        ),
+        AgentModelSpec(
+            id="enmaas-ergo",
+            model_name="rits/Amazon-FMR/Ergo",
+            base_url=ENMAAS_BASE_URL,
+            api_key_env="ENMAAS_KEY",
+            api="responses",
+            temperature=None,
+        ),
+        AgentModelSpec(
+            id="enmaas-muse-spark",
+            model_name="rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
             base_url=ENMAAS_BASE_URL,
             api_key_env="ENMAAS_KEY",
             api="responses",

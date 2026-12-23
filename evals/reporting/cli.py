@@ -118,6 +118,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Expect a DeepSeek row in the evaluation card",
     )
+    compare_parser.add_argument(
+        "--include-ergo",
+        action="store_true",
+        help="Expect an Ergo row in the evaluation card",
+    )
     _add_common_args(compare_parser, json_output=True)
 
     render_parser = subparsers.add_parser(
@@ -233,6 +238,7 @@ def main(argv: list[str] | None = None) -> None:
                     report,
                     harness="evalhub" if args.download_root else "standalone",
                     include_deepseek=args.include_deepseek,
+                    include_ergo=args.include_ergo,
                 )
                 output = (
                     card.model_dump_json(indent=2) if args.format == "json" else render_card(card)

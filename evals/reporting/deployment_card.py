@@ -15,7 +15,7 @@ SCENARIOS = {
     "navigator-deploy-approved": "Approval",
     "navigator-deploy-consent-withheld": "Decline",
 }
-OPTIONAL_MODEL = "enmaas-deepseek"
+OPTIONAL_MODELS = ("enmaas-deepseek", "enmaas-ergo", "enmaas-muse-spark")
 
 
 class CardAttempt(BaseModel):
@@ -72,7 +72,7 @@ class DeploymentCard(BaseModel):
     @model_validator(mode="after")
     def validate_grid(self) -> DeploymentCard:
         models = {cell.model for cell in self.cells}
-        expected = set(DEFAULT_SPEC_IDS) | (models & {OPTIONAL_MODEL})
+        expected = set(DEFAULT_SPEC_IDS) | (models & set(OPTIONAL_MODELS))
         pairs = {(cell.model, cell.scenario) for cell in self.cells}
         if pairs != {(model, golden) for model in expected for golden in SCENARIOS} or len(
             pairs
@@ -93,12 +93,16 @@ def _total_tokens(input_tokens: int | None, output_tokens: int | None) -> int | 
 
 
 def build_deployment_card(
-    report: SkillComparison, *, harness: Literal["standalone", "evalhub"], include_deepseek: bool
+    report: SkillComparison,
+    *,
+    harness: Literal["standalone", "evalhub"],
+    include_deepseek: bool,
+    include_ergo: bool = False,
 ) -> DeploymentCard:
     configuration = report.configuration
     if configuration["skill"] != "navigator-deploy":
         raise ValueError("Select --skill navigator-deploy to build the Deployment card")
-    profiles = [get_spec(profile) for profile in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL)]
+    profiles = [get_spec(profile) for profile in (*DEFAULT_SPEC_IDS, *OPTIONAL_MODELS)]
     aliases = {alias: spec.id for spec in profiles for alias in (spec.model_name, spec.id)}
     metric_names = _quality_metrics("navigator-deploy")
     grouped: dict[tuple[str, str], list[CardAttempt]] = {}
@@ -153,8 +157,9 @@ def build_deployment_card(
                 attempts=grouped.get((spec.id, golden), []),
             )
             for spec in profiles
-            if spec.id != OPTIONAL_MODEL
-            or include_deepseek
+            if spec.id not in OPTIONAL_MODELS
+            or (spec.id == "enmaas-deepseek" and include_deepseek)
+            or (spec.id == "enmaas-ergo" and include_ergo)
             or any(model == spec.id for model, _ in grouped)
             for golden in SCENARIOS
         ],
@@ -175,7 +180,7 @@ def render_deployment_card(card: DeploymentCard) -> str:
     """Render from validated JSON alone, with no artifact or environment reads."""
     grid = {(cell.model, cell.scenario): cell for cell in card.cells}
     rows = []
-    for model in (*DEFAULT_SPEC_IDS, OPTIONAL_MODEL):
+    for model in (*DEFAULT_SPEC_IDS, *OPTIONAL_MODELS):
         cells = [grid[(model, golden)] for golden in SCENARIOS if (model, golden) in grid]
         if cells:
             rows.append([cells[0].target, *map(_cell_summary, cells)])

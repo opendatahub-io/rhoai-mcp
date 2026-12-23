@@ -101,9 +101,22 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            # Keep the generated passwd and PostgreSQL config at their usual paths.
+            - name: home
+              mountPath: /var/lib/pgsql
             - name: data
               mountPath: /var/lib/pgsql/data
+            - name: sockets
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: home
+          emptyDir: {}
         - name: data
           persistentVolumeClaim:
             claimName: postgresql-data
+        - name: sockets
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

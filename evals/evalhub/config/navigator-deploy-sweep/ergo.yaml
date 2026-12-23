@@ -1,0 +1,17 @@
+name: rhoai-navigator-deploy-enmaas-ergo-judged
+model:
+  name: rits/Amazon-FMR/Ergo
+  url: https://api.enmaas.devshift.net/v1
+  auth:
+    secret_ref: enmaas-key
+benchmarks:
+  - id: navigator-deploy
+    provider_id: REPLACE_WITH_PROVIDER_ID
+    parameters:
+      agent_api: responses
+      judge: true
+      judge_model: rits/zai-org/glm-5-3
+    primary_score:
+      metric: skill_score_v1
+experiment:
+  name: rhoai-skills

@@ -8,7 +8,7 @@
 # Stage 1: Builder - Install dependencies with uv
 # =============================================================================
 
-ARG BASE_IMAGE=quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261215.0@sha256:d8a1c6b78a2a9ccd7bf1f2ba6e32c4d4d72aad9d5b9fc0568dc5aaf20a63edfd
+ARG BASE_IMAGE=quay.io/opendatahub/odh-midstream-python-base-3-12:1.20261223.2@sha256:6ff10397343757a4e489d66e67d00239cbca7e8a685b8fb9f838e07b11e221fd
 
 FROM --platform=${BUILDPLATFORM} ${BASE_IMAGE} AS builder
 

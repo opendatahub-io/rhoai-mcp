@@ -12,6 +12,7 @@ namespace: rhoai-mcp
 resources:
   - ../openshift-oidc
   - mcpserver.yaml
+  - networkpolicy.yaml
 
 patches:
   # Remove the Deployment — the MCPServer operator manages it.

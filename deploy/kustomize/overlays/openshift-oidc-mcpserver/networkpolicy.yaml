@@ -1,0 +1,26 @@
+# allows the (OCP) router for the (OCP) Route to reach the rhoai-mcp
+# when rhoai-mcp server will be operator-managed, this NP may no longer be needed by:
+# 1. deploy the MCP server to the rhods-application namespace (allow-listed by the "data science" Gateway")
+# 2. using MCPServer.spec.gateway
+# 3. bind to the "data science" Gateway
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rhoai-mcp-allow-router
+spec:
+  podSelector:
+    matchLabels:
+      mcp-server: rhoai-mcp
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+          podSelector:
+            matchLabels:
+              ingresscontroller.operator.openshift.io/deployment-ingresscontroller: default
+      ports:
+        - protocol: TCP
+          port: 8000

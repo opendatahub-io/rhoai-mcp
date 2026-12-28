@@ -70,7 +70,7 @@ httpcore==1.0.9
     #   -c constraints-lock.tmp
     #   httpx
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-httpcore2==2.18.1
+httpcore2==2.18.2
     # via
     #   -c constraints-lock.tmp
     #   httpx2
@@ -80,7 +80,7 @@ httpx==0.29.0
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-httpx2==2.18.1
+httpx2==2.18.2
     # via
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
@@ -124,12 +124,12 @@ markupsafe==3.0.4
     #   -c constraints-lock.tmp
     #   jinja2
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-mcp==2.3.0
+mcp==2.4.1
     # via
     #   -c constraints-lock.tmp
     #   rhoai-mcp (pyproject.toml)
     # from https://packages.redhat.com/api/pypi/public-rhai/cpu-torch2.13-el9.8-test/simple/
-mcp-types==2.3.0
+mcp-types==2.4.1
     # via
     #   -c constraints-lock.tmp
     #   mcp
